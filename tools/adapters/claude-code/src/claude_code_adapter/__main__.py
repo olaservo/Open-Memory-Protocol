@@ -114,7 +114,16 @@ def _human_memory_line(m: Any, score: Any = None, highlight: str | None = None) 
 def cmd_serve(args: argparse.Namespace) -> None:
     from claude_code_adapter.server import run
 
-    run(memory_dir=args.memory_dir, origin=args.origin, scope_default=args.scope)
+    run(
+        memory_dir=args.memory_dir,
+        origin=args.origin,
+        scope_default=args.scope,
+        transport=getattr(args, "transport", "stdio"),
+        host=getattr(args, "host", "127.0.0.1"),
+        port=getattr(args, "port", 3040),
+        allowed_hosts=getattr(args, "allowed_host", None),
+        clients_file=getattr(args, "clients_file", None),
+    )
 
 
 def cmd_info(args: argparse.Namespace) -> None:
@@ -432,7 +441,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", metavar="<command>")
 
     # serve
-    s_serve = sub.add_parser("serve", help="Run MCP stdio server (default when no command)")
+    s_serve = sub.add_parser("serve", help="Run the MCP server, over stdio by default")
+    s_serve.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    s_serve.add_argument("--host", default="127.0.0.1", help="HTTP: address to bind")
+    s_serve.add_argument("--port", type=int, default=3040, help="HTTP: port")
+    s_serve.add_argument("--allowed-host", action="append", default=None,
+                         help="HTTP: Host header to accept, such as 10.0.0.234:3040; repeatable (default: 127.0.0.1 and localhost on --port)")
+    s_serve.add_argument("--clients-file", default=None,
+                         help="HTTP: JSON file of client tokens (or OMP_CLIENTS_FILE)")
     s_serve.set_defaults(func=cmd_serve)
 
     # info / doctor (existing)

@@ -100,6 +100,42 @@ def _iso_from_stat(p: Path) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+HINT_CONTRIBUTIONS = ("instructed", "approved", "edited")
+
+
+def provenance_for_write(
+    principal: dict[str, str] | None,
+    hints: list[dict[str, str]] | None,
+    at: str,
+    fallback_id: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Provenance entries for one write, per runtime 3.3.
+
+    The authenticated principal is written as `authored` with `kind: agent`.
+    A hint is kept only when it names the human the principal belongs to and
+    its contribution is `instructed`, `approved` or `edited`; any other hint is
+    dropped and listed in the receipt's `ignored`. Without a principal the store
+    itself is the author and every hint is dropped.
+    """
+    human = (principal or {}).get("human")
+    instructed: list[dict[str, Any]] = []
+    after: list[dict[str, Any]] = []
+    ignored: list[str] = []
+    for h in hints or []:
+        hid = h.get("id")
+        contribution = h.get("contribution")
+        if not human or hid != human or contribution not in HINT_CONTRIBUTIONS:
+            ignored.append(f"provenance_hint:{hid}:{contribution}")
+            continue
+        entry = {"id": hid, "kind": "human", "contribution": contribution, "at": at}
+        (instructed if contribution == "instructed" else after).append(entry)
+    if principal and principal.get("agent"):
+        author = {"id": principal["agent"], "kind": "agent", "contribution": "authored", "at": at}
+    else:
+        author = {"id": fallback_id, "kind": "system", "contribution": "authored", "at": at}
+    return instructed + [author] + after, ignored
+
+
 def _parse_scope(scope_val: Any) -> list[str] | None:
     if scope_val is None:
         return None
@@ -488,6 +524,7 @@ class ClaudeMemoryStore:
         provenance_hint: list[dict[str, str]] | None = None,
         extra: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        principal: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Runtime `remember` (suggested signature, runtime 4.1).
 
@@ -507,17 +544,7 @@ class ClaudeMemoryStore:
             rev = new_rev()
             created_at = now_iso()
             media_type = media_type or "text/markdown"
-            # Synthesize provenance (system field: agent is memory server)
-            provenance: list[dict[str, Any]] = []
-            if provenance_hint:
-                for h in provenance_hint:
-                    provenance.append({
-                        "id": h.get("id", "unknown"),
-                        "kind": "human",
-                        "contribution": h.get("contribution", "instructed"),
-                        "at": now_iso(),
-                    })
-            provenance.append({"id": self.origin, "kind": "system", "contribution": "authored", "at": created_at})
+            provenance, ignored = provenance_for_write(principal, provenance_hint, created_at, self.origin)
 
             # scope is system-determined; ignore caller scope attempts
             scope = [self.scope_default] if self.scope_default else None
@@ -554,6 +581,8 @@ class ClaudeMemoryStore:
             )
             dest = self._write_memory_file(mem)
             result = {"outcome": "created", "identifier": new_id, "rev": rev, "path": mem.path}
+            if ignored:
+                result["ignored"] = ignored
             if idempotency_key:
                 self.put_idempotency(idempotency_key, result)
             return result
@@ -612,21 +641,8 @@ class ClaudeMemoryStore:
                 use_constraints=existing.use_constraints,
                 extra=existing.extra.copy(),
             )
-            # append provenance hint if provided
-            if provenance_hint:
-                if not mem.provenance:
-                    mem.provenance = []
-                for h in provenance_hint:
-                    mem.provenance.append({
-                        "id": h.get("id", "unknown"),
-                        "kind": "human",
-                        "contribution": h.get("contribution", "edited"),
-                        "at": now_iso(),
-                    })
-            # Add system provenance for revision
-            if not mem.provenance:
-                mem.provenance = []
-            mem.provenance.append({"id": self.origin, "kind": "system", "contribution": "authored", "at": updated_at})
+            entries, ignored = provenance_for_write(principal, provenance_hint, updated_at, self.origin)
+            mem.provenance = list(mem.provenance or []) + entries
 
             # supersedes links (self-targeting per runtime 3.2)
             if not mem.links:
@@ -653,6 +669,8 @@ class ClaudeMemoryStore:
                 except Exception:
                     pass
             result = {"outcome": "updated", "identifier": identifier, "rev": new_rev_id, "path": mem.path}
+            if ignored:
+                result["ignored"] = ignored
             if idempotency_key:
                 self.put_idempotency(idempotency_key, result)
             return result

@@ -14,6 +14,7 @@ try:  # mcp 2.x where FastMCP was renamed to MCPServer
 except (ModuleNotFoundError, ImportError):
     from mcp.server.fastmcp import Context, FastMCP  # type: ignore[no-redef]
 
+from claude_code_adapter.http_app import Client, build_http_app, load_clients, principal_from_headers
 from claude_code_adapter.store import ClaudeMemoryStore, detect_memory_dir
 
 log = logging.getLogger(__name__)
@@ -35,8 +36,27 @@ def _resolve_memory_dir(cli_dir: str | None) -> Path:
     return (Path.cwd() / "memory").resolve()
 
 
-def create_mcp(memory_dir: Path, origin: str | None = None, scope_default: str | None = None) -> FastMCP:
+def create_mcp(
+    memory_dir: Path,
+    origin: str | None = None,
+    scope_default: str | None = None,
+    *,
+    clients: list[Client] | None = None,
+    default_principal: dict[str, str] | None = None,
+) -> FastMCP:
+    """Build the server.
+
+    Over HTTP, `clients` maps each bearer token to the agent writing and the
+    human it acts for. Over stdio there are no headers, so `default_principal`
+    names the caller, if anyone does.
+    """
     store = ClaudeMemoryStore(memory_dir, origin=origin, scope_default=scope_default)
+
+    def principal(ctx: Context | None) -> dict[str, str] | None:
+        if clients:
+            headers = ctx.headers if ctx is not None else None
+            return principal_from_headers(clients, headers)
+        return default_principal
 
     mcp = FastMCP(
         name="omp-claude-code",
@@ -132,6 +152,7 @@ def create_mcp(memory_dir: Path, origin: str | None = None, scope_default: str |
         idempotency_key: str | None = None,
         # provenance is system-controlled; only hint accepted
         provenance_hint: list[dict[str, str]] | None = None,
+        ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Create or revise a memory.
 
@@ -139,6 +160,8 @@ def create_mcp(memory_dir: Path, origin: str | None = None, scope_default: str |
         Revise: provide identifier + supersedes=[current rev]. Returns {outcome: updated, identifier, rev}
                 or {outcome: rejected, reason: stale|unknown_identifier|forbidden|forgotten|invalid}.
         System fields (scope, provenance, checksum, rev) are server-assigned and any agent-supplied values are ignored.
+        The caller is recorded as the author. A provenance_hint entry is kept only when it names the human the
+        caller acts for, with contribution instructed, approved or edited; others are listed in `ignored`.
         """
         return store.remember(
             body=body,
@@ -154,6 +177,7 @@ def create_mcp(memory_dir: Path, origin: str | None = None, scope_default: str |
             supersedes=supersedes,
             provenance_hint=provenance_hint,
             idempotency_key=idempotency_key,
+            principal=principal(ctx),
         )
 
     @mcp.tool()
@@ -187,14 +211,40 @@ def create_mcp(memory_dir: Path, origin: str | None = None, scope_default: str |
     return mcp
 
 
-def run(memory_dir: str | None = None, origin: str | None = None, scope_default: str | None = None) -> None:
-    """Start the MCP stdio server."""
+def run(
+    memory_dir: str | None = None,
+    origin: str | None = None,
+    scope_default: str | None = None,
+    *,
+    transport: str = "stdio",
+    host: str = "127.0.0.1",
+    port: int = 3040,
+    allowed_hosts: list[str] | None = None,
+    clients_file: str | None = None,
+) -> None:
+    """Start the MCP server over stdio, or over streamable HTTP at /mcp."""
     logging.basicConfig(
         level=os.environ.get("OMP_LOG_LEVEL", "INFO").upper(),
         stream=sys.stderr,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     dir_path = _resolve_memory_dir(memory_dir)
-    log.info("omp-claude-code: memory_dir=%s origin=%s", dir_path, origin or "(auto)")
-    mcp = create_mcp(dir_path, origin=origin, scope_default=scope_default)
-    mcp.run(transport="stdio")
+    log.info("omp-claude-code: memory_dir=%s origin=%s transport=%s", dir_path, origin or "(auto)", transport)
+    if transport == "stdio":
+        mcp = create_mcp(dir_path, origin=origin, scope_default=scope_default)
+        mcp.run(transport="stdio")
+        return
+    if transport != "http":
+        raise SystemExit(f"unknown transport: {transport}")
+    clients_file = clients_file or os.environ.get("OMP_CLIENTS_FILE")
+    if not clients_file:
+        raise SystemExit("HTTP needs a clients file (--clients-file or OMP_CLIENTS_FILE)")
+    clients = load_clients(clients_file)
+    hosts = allowed_hosts or [f"127.0.0.1:{port}", f"localhost:{port}"]
+    mcp = create_mcp(dir_path, origin=origin, scope_default=scope_default, clients=clients)
+    app = build_http_app(mcp, clients, hosts)
+    log.info("omp-claude-code: http://%s:%d/mcp, hosts %s, %d clients", host, port, ", ".join(hosts), len(clients))
+
+    import uvicorn
+
+    uvicorn.run(app, host=host, port=port, log_level=os.environ.get("OMP_LOG_LEVEL", "info").lower())

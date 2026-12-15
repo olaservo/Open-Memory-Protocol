@@ -114,12 +114,6 @@ def test_supported_by_link_survives_save_and_load(store):
     assert link in memory(store, r["identifier"])["links"]
 
 
-def test_provenance_hint_is_recorded_as_human(store):
-    r = save(store, provenance_hint=[{"id": "user:someone", "contribution": "instructed"}])
-    entries = memory(store, r["identifier"])["provenance"]
-    assert {"id": "user:someone", "kind": "human"}.items() <= entries[0].items()
-
-
 def test_recall_finds_by_title_and_body(store):
     r = save(store, title="Resources and URIs")
     save(store, body="Prompts are templates.", title="Prompts")

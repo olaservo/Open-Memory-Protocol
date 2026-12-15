@@ -57,6 +57,24 @@ Set `CLAUDE_MEMORY_DIR` (or `OMP_MEMORY_DIR`) env var instead of the flag.
 
 If `memory_dir` is omitted the server auto-detects from the process CWD's git root; when run as an MCP server launched by Claude Code, that matches the current project automatically.
 
+### Over HTTP
+
+`serve --transport http` serves streamable HTTP at `/mcp`. Each client gets its own bearer token, listed in a JSON file:
+
+```json
+{ "clients": [
+  { "token": "<32+ characters>", "agent": "agent:claude-code", "human": "user:jordan" },
+  { "token": "<32+ characters>", "agent": "agent:robot", "human": "user:jordan" }
+] }
+```
+
+```bash
+omp-claude-code --memory-dir ./memory serve --transport http --host 0.0.0.0 --port 3040 \
+  --allowed-host 192.168.1.20:3040 --clients-file clients.json
+```
+
+Requests without a listed token get 401. Requests whose Host header is not allowed get 421 (default: `127.0.0.1` and `localhost` on the port). The token decides who wrote: the server records its `agent` as `authored`, and keeps a `provenance_hint` entry only when it names that client's `human` with `instructed`, `approved` or `edited` (runtime 3.3). Other hints come back in the receipt's `ignored`. Over stdio there is no token, so the store is recorded as author and every hint is ignored.
+
 ## MCP tools (OMP runtime 4.x)
 
 All names are `omp_*` to avoid collision with Claude-injected `memory` tools.
@@ -157,7 +175,7 @@ No `PyYAML` required. A tiny YAML subset parser handles what Claude actually wri
 ## Development
 
 ```bash
-uv pip install -e tools/adapters/claude-code --with dev  # after adding [dev] deps
+uv pip install -e "tools/adapters/claude-code[dev]"
 python -m claude_code_adapter --help
-pytest tools/adapters/claude-code/tests  # when tests exist
+pytest tools/adapters/claude-code/tests
 ```
