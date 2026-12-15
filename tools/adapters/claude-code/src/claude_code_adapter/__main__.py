@@ -112,6 +112,22 @@ def _human_memory_line(m: Any, score: Any = None, highlight: str | None = None) 
 # ---------------------------------------------------------------------------
 
 def cmd_serve(args: argparse.Namespace) -> None:
+    if getattr(args, "vault", None):
+        from claude_code_adapter.vault_server import run_vault
+
+        run_vault(
+            args.vault,
+            origin=args.origin,
+            file_editor=args.file_editor,
+            scan_interval=args.scan_interval,
+            transport=args.transport,
+            host=args.host,
+            port=args.port,
+            allowed_hosts=args.allowed_host,
+            clients_file=args.clients_file,
+        )
+        return
+
     from claude_code_adapter.server import run
 
     run(
@@ -449,6 +465,11 @@ def build_parser() -> argparse.ArgumentParser:
                          help="HTTP: Host header to accept, such as 10.0.0.234:3040; repeatable (default: 127.0.0.1 and localhost on --port)")
     s_serve.add_argument("--clients-file", default=None,
                          help="HTTP: JSON file of client tokens (or OMP_CLIENTS_FILE)")
+    s_serve.add_argument("--vault", default=None,
+                         help="Serve an Obsidian vault (memories/ and inbox/) instead of a Claude Code memory folder")
+    s_serve.add_argument("--file-editor", default=None,
+                         help="Vault: who edits notes by hand, such as user:jordan; recorded as editor of outside changes")
+    s_serve.add_argument("--scan-interval", type=float, default=5.0, help="Vault: seconds between scans")
     s_serve.set_defaults(func=cmd_serve)
 
     # info / doctor (existing)

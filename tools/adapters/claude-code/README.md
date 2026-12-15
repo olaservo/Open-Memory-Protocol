@@ -75,6 +75,31 @@ omp-claude-code --memory-dir ./memory serve --transport http --host 0.0.0.0 --po
 
 Requests without a listed token get 401. Requests whose Host header is not allowed get 421 (default: `127.0.0.1` and `localhost` on the port). The token decides who wrote: the server records its `agent` as `authored`, and keeps a `provenance_hint` entry only when it names that client's `human` with `instructed`, `approved` or `edited` (runtime 3.3). Other hints come back in the receipt's `ignored`. Over stdio there is no token, so the store is recorded as author and every hint is ignored.
 
+## Obsidian vault mode
+
+`serve --vault <dir>` serves memories kept as notes in an Obsidian vault, with the same tool names.
+
+```
+vault/
+  memories/     one note per memory
+  inbox/        saves waiting for approval (status: proposed)
+  MEMORY.md     index, rebuilt by the server
+  .omp/         state, history, tombstones, lock
+```
+
+Each note has flat properties that Obsidian's Properties panel shows: `identifier`, `rev`, `ancestors`, `media_type`, `title`, `created_at`, `updated_at`, `source`, `source_title`, `saved_by`, `edited_by`, `tags`. `source` and `source_title` are a `supported_by` link with a `title` extension key (SPEC 3.2). Every provenance entry and link and the checksum are kept in `.omp/state/<identifier>.json`, and every revision in `.omp/history/<identifier>/<rev>.json`.
+
+The server scans the vault on each call and every `--scan-interval` seconds. A note whose body, title, tags, source or source title changed becomes a new revision: `rev` is derived from the parent `rev` and the new checksum, the parent goes to the front of `ancestors`, and the head carries one `supersedes` link to it. With `--file-editor user:jordan` the change is recorded as `edited` by that person; without it no provenance entry is added (SPEC 3.1). Once the note has been unchanged for 10 seconds, the server replaces its front matter with the new properties and leaves the body bytes as they are. A note written by hand without an `identifier` is adopted once it has been unchanged for 10 seconds.
+
+- `omp_recall` returns short results (the first 300 characters of each body). `omp_lookup` returns the full memory, or an earlier revision with `rev`.
+- In the clients file, `"needs_approval": true` sends that client's saves to `inbox/`. Moving a note into `memories/` approves it, recorded as `approved` by the file editor. `"can_forget": true` allows `omp_forget`.
+- A note that disappears is listed by `omp_info`, not tombstoned. `omp_forget` deletes the note, its history and its state, and leaves a tombstone.
+- One server per vault: a second process is refused.
+
+```bash
+omp-claude-code serve --vault ~/memory-vault --file-editor user:jordan --transport http --clients-file clients.json
+```
+
 ## MCP tools (OMP runtime 4.x)
 
 All names are `omp_*` to avoid collision with Claude-injected `memory` tools.

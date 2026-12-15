@@ -23,6 +23,8 @@ class Client:
     token: str
     agent: str
     human: str | None = None
+    needs_approval: bool = False  # vault mode: saves wait in inbox/
+    can_forget: bool = False  # vault mode: may call omp_forget
 
     def principal(self) -> dict[str, str]:
         p = {"agent": self.agent}
@@ -32,7 +34,7 @@ class Client:
 
 
 def load_clients(path: str | Path) -> list[Client]:
-    """Read `{"clients": [{"token", "agent", "human"?}, ...]}` from a JSON file."""
+    """Read `{"clients": [{"token", "agent", "human"?, "needs_approval"?, "can_forget"?}, ...]}`."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     clients = []
     for entry in data.get("clients", []):
@@ -42,7 +44,13 @@ def load_clients(path: str | Path) -> list[Client]:
             raise ValueError(f"token for {agent or '?'} is shorter than {MIN_TOKEN_LENGTH} characters")
         if not agent:
             raise ValueError("every client needs an agent id")
-        clients.append(Client(token=token, agent=agent, human=entry.get("human")))
+        clients.append(Client(
+            token=token,
+            agent=agent,
+            human=entry.get("human"),
+            needs_approval=bool(entry.get("needs_approval", False)),
+            can_forget=bool(entry.get("can_forget", False)),
+        ))
     if not clients:
         raise ValueError(f"no clients in {path}")
     if len({c.token for c in clients}) != len(clients):
