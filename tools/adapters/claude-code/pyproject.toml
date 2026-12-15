@@ -3,7 +3,7 @@ name = "omp-claude-code-adapter"
 version = "0.1.0"
 description = "OMP runtime adapter targeting Claude Code's markdown-on-disk memory"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Open Memory Protocol Initiative" }]
 dependencies = [
