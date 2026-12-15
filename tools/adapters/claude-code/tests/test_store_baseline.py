@@ -99,13 +99,14 @@ def test_lookup_of_earlier_rev_is_not_found(store):
     assert store.lookup(r["identifier"], rev=r["rev"])["error"] == "not_found"
 
 
-def test_supersedes_links_accumulate_over_revisions(store):
+def test_head_has_one_supersedes_link_to_its_parent(store):
     r = save(store)
     u1 = store.remember("second", identifier=r["identifier"], supersedes=[r["rev"]])
     store.remember("third", identifier=r["identifier"], supersedes=[u1["rev"]])
     m = memory(store, r["identifier"])
     supersedes = [link["rev"] for link in m["links"] if link["rel"] == "supersedes"]
-    assert supersedes == [r["rev"], u1["rev"]]
+    assert supersedes == [u1["rev"]]
+    assert m["ancestors"] == [u1["rev"], r["rev"]]
 
 
 def test_supported_by_link_survives_save_and_load(store):
@@ -131,6 +132,7 @@ def test_forget_leaves_tombstone_and_blocks_revision(store):
     assert again["reason"] == "forgotten"
     tombstones = store.export_all()["tombstones"]
     assert [t["identifier"] for t in tombstones] == [r["identifier"]]
+    assert "rev" not in tombstones[0] and "checksum" not in tombstones[0]
 
 
 def test_memory_index_is_written_and_not_a_memory(store):
@@ -151,6 +153,26 @@ def test_checksum_matches_spec_without_scope(store):
     lines = [fm["identifier"], fm["created_at"], fm["updated_at"], fm["media_type"]]
     expected = hashlib.sha256(("\n".join(lines) + "\n" + "Body without newline").encode()).hexdigest()
     assert fm["checksum"] == f"sha256:{expected}"
+
+
+def test_unquoted_timestamps_stay_strings(store):
+    (store.memory_dir / "hand.md").write_text(
+        "---\nidentifier: 7d3f0c1a-1b2c-4d5e-8f90-123456789abc\ncreated_at: 2026-12-14T17:00:00Z\n---\nBody\n",
+        encoding="utf-8",
+    )
+    assert memory(store, "7d3f0c1a-1b2c-4d5e-8f90-123456789abc")["created_at"] == "2026-12-14T17:00:00Z"
+
+
+def test_body_keeps_indentation_and_checksum_covers_served_body(store):
+    body = "    indented first line\n\nsecond paragraph"
+    r = save(store, body=body)
+    path = store.memory_dir / r["path"]
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n") + b"\r\n")
+    m = memory(store, r["identifier"])
+    assert m["body"] == body
+    fm, _ = split_frontmatter(path.read_text(encoding="utf-8"))
+    loaded = store.load_one_by_id(r["identifier"])
+    assert loaded.checksum == fm["checksum"]
 
 
 def test_text_values_round_trip(store):

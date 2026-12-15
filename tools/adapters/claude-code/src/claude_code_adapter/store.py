@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from claude_code_adapter.frontmatter import split_frontmatter, dump_frontmatter
+from claude_code_adapter.frontmatter import dump_frontmatter, normalize_body, split_frontmatter
 from claude_code_adapter.models import (
     Memory,
     Tombstone,
@@ -101,6 +101,7 @@ def _iso_from_stat(p: Path) -> str:
 
 
 HINT_CONTRIBUTIONS = ("instructed", "approved", "edited")
+MAX_ANCESTORS = 32
 
 
 def provenance_for_write(
@@ -294,6 +295,7 @@ class ClaudeMemoryStore:
         except Exception:
             return None
         fm, body = split_frontmatter(text)
+        body = normalize_body(body)
         rel = self._rel_for(path)
         # Preserve extensions + legacy Claude fields
         # OMP standard keys (SPEC 1.3 + runtime)
@@ -347,7 +349,6 @@ class ClaudeMemoryStore:
             wlinks = WIKILINK_RE.findall(body)
             if wlinks:
                 links = [{"target": w.strip(), "rel": "relates_to"} for w in wlinks]
-        checksum = fm.get("checksum")
         consent = fm.get("consent")
         risk = fm.get("risk")
         access = fm.get("access")
@@ -379,7 +380,6 @@ class ClaudeMemoryStore:
             rev=str(rev) if rev else None,
             ancestors=list(ancestors) if ancestors else None,
             updated_at=str(updated_at) if updated_at else None,
-            checksum=str(checksum) if checksum else None,
             provenance=provenance,
             evidence=evidence,
             links=links,
@@ -393,18 +393,17 @@ class ClaudeMemoryStore:
             _file=path,
             _origin=self.origin,
         )
-        # auto-compute checksum if absent (store checksum is optional in minimal profile)
-        if not mem.checksum:
-            mem.checksum = compute_checksum(
-                identifier=mem.identifier,
-                version=mem.version,
-                created_at=mem.created_at,
-                updated_at=mem.updated_at,
-                media_type=mem.media_type,
-                body=mem.body,
-                scope=mem.scope,
-                access=mem.access,
-            )
+        # Computed over the body as served, so an edit made outside the store is covered.
+        mem.checksum = compute_checksum(
+            identifier=mem.identifier,
+            version=mem.version,
+            created_at=mem.created_at,
+            updated_at=mem.updated_at,
+            media_type=mem.media_type,
+            body=mem.body,
+            scope=mem.scope,
+            access=mem.access,
+        )
         return mem
 
     def load_all(self) -> list[Memory]:
@@ -530,6 +529,7 @@ class ClaudeMemoryStore:
 
         Returns receipt dict: {outcome, identifier, rev, heads?, conflict?, reason?, ignored?}
         """
+        body = normalize_body(body) if body is not None else body
         # Idempotency
         if idempotency_key:
             cached = self.check_idempotency(idempotency_key)
@@ -611,8 +611,8 @@ class ClaudeMemoryStore:
             ancestors = []
             if existing.ancestors:
                 ancestors.extend(existing.ancestors)
-            ancestors = list(dict.fromkeys(list(supersedes) + ancestors))  # dedup keep order
-            # keep at least 32 if we were implementing runtime rule; here keep all
+            # nearest first, bounded (SPEC 3.3.1 recommends at least 32)
+            ancestors = list(dict.fromkeys(list(supersedes) + ancestors))[:MAX_ANCESTORS]
             updated_at = now_iso()
             # Carry over unchanged fields unless caller overrides
             mem = Memory(
@@ -644,9 +644,12 @@ class ClaudeMemoryStore:
             entries, ignored = provenance_for_write(principal, provenance_hint, updated_at, self.origin)
             mem.provenance = list(mem.provenance or []) + entries
 
-            # supersedes links (self-targeting per runtime 3.2)
-            if not mem.links:
-                mem.links = []
+            # Self-targeting supersedes links name this revision's parents only (SPEC 3.3.1);
+            # links to older revisions are not carried over, or the head would read as a merge.
+            mem.links = [
+                link for link in (mem.links or [])
+                if not (link.get("rel") == "supersedes" and link.get("target") == identifier)
+            ]
             for s in supersedes:
                 mem.links.append({"target": identifier, "rel": "supersedes", "rev": s})
 
@@ -850,7 +853,8 @@ class ClaudeMemoryStore:
             provenance=[{"id": self.origin, "kind": "system", "contribution": "forgot", "at": now}],
             rev=rev,
             origin=self.origin,
-            checksum=mem.checksum,
+            # SPEC 3.3.4: checksum only on a tombstone for one revision
+            checksum=mem.checksum if rev else None,
         )
         # Persist tombstone
         self.ensure_dirs()

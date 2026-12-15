@@ -30,7 +30,17 @@ except ImportError:
     yaml = None  # type: ignore
     HAS_YAML = False
 
-_FM_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
+if HAS_YAML:
+
+    class _StringTimestampLoader(yaml.SafeLoader):  # type: ignore[name-defined,misc]
+        """SafeLoader that keeps ISO dates and timestamps as the strings written."""
+
+    _StringTimestampLoader.yaml_implicit_resolvers = {
+        first: [(tag, rx) for tag, rx in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+
+_FM_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
 
 def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
@@ -40,6 +50,11 @@ def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
         return {}, text
     raw = m.group(1)
     body = text[m.end() :]
+    # One blank line separates front matter from body; further ones belong to the body.
+    if body.startswith("\r\n"):
+        body = body[2:]
+    elif body.startswith("\n"):
+        body = body[1:]
     data = parse_yaml(raw)
     return data, body
 
@@ -49,7 +64,7 @@ def parse_yaml(raw: str) -> dict[str, Any]:
         return {}
     if HAS_YAML:
         try:
-            loaded = yaml.safe_load(raw)
+            loaded = yaml.load(raw, Loader=_StringTimestampLoader)
             return loaded if isinstance(loaded, dict) else {}
         except Exception:
             pass
@@ -251,3 +266,8 @@ def _yaml_scalar(v: Any) -> str:
         escaped = s.replace("\\", "\\\\").replace('"', '\\"')
         return f'"{escaped}"'
     return s
+
+
+def normalize_body(body: str) -> str:
+    """The body as served and checksummed: LF line ends, no trailing whitespace."""
+    return body.replace("\r\n", "\n").rstrip()
