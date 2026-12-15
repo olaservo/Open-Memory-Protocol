@@ -444,7 +444,7 @@ def test_recall_is_short_and_skips_short_tokens(vault):
     hits = vault.recall("what is a URI")["results"]
     assert [h["identifier"] for h in hits] == [r["identifier"]]
     assert len(hits[0]["body"]) == 300 and hits[0]["truncated"] is True
-    assert set(hits[0]) <= {"identifier", "rev", "title", "source", "source_title", "updated_at", "edited_by", "body", "truncated", "status", "score"}
+    assert set(hits[0]) <= {"identifier", "rev", "title", "source", "source_title", "updated_at", "saved_by", "edited_by", "body", "truncated", "status", "score"}
     assert vault.recall("is a")["results"]  # only short tokens: most recent first
 
 

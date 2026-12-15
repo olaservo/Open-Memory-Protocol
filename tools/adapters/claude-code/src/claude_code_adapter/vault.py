@@ -766,6 +766,7 @@ class VaultStore:
                 "source": state.get("source"),
                 "source_title": state.get("source_title"),
                 "updated_at": state.get("updated_at") or state["created_at"],
+                "saved_by": props.get("saved_by"),
                 "edited_by": props.get("edited_by"),
                 "body": body[:RECALL_BODY_CHARS],
                 "truncated": len(body) > RECALL_BODY_CHARS or None,

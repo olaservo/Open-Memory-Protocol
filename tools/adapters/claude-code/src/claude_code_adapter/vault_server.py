@@ -63,7 +63,7 @@ def create_vault_mcp(
         ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Search memories. Each result has identifier, rev, title, source, source_title, updated_at,
-        edited_by and the first 300 characters of the body. Use omp_lookup for the full memory."""
+        saved_by, edited_by and the first 300 characters of the body. Use omp_lookup for the full memory."""
         principal(ctx, "omp_recall")
         return store.recall(
             query, tags=tags, limit=limit, include_proposals=include_proposals,
