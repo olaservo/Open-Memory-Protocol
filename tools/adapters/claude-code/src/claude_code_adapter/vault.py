@@ -60,6 +60,19 @@ STOP_WORDS = frozenset(
     "you your about into than then them they there their its our out not but can did does".split()
 )
 RECALL_BODY_CHARS = 300
+NOT_FOUND = {"error": "not_found"}
+# SPEC 4.4: a system SHOULD NOT write a memory containing a credential it recognizes.
+CREDENTIAL_PATTERNS = [
+    re.compile(p) for p in (
+        r"\bsk-[A-Za-z0-9_-]{20,}",                      # OpenAI and Anthropic style API keys
+        r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",                 # AWS access key ids
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----",            # PEM private keys
+        r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b",   # GitHub tokens
+        r"\bgithub_pat_[A-Za-z0-9_]{40,}",
+        r"\bhf_[A-Za-z0-9]{30,}\b",                       # Hugging Face tokens
+        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",               # Slack tokens
+    )
+]
 DUPLICATE_WINDOW_SECONDS = 600
 IDEMPOTENCY_SECONDS = 24 * 3600
 
@@ -336,6 +349,7 @@ class VaultStore:
             "checksum": state["checksum"],
             "provenance": state.get("provenance") or None,
             "links": links or None,
+            "path": state.get("path"),  # SPEC 1.2: where the memory sits in the store
             "body": body,
         }
         return {k: v for k, v in rec.items() if v is not None}
@@ -470,6 +484,7 @@ class VaultStore:
         with self._lock:
             self._unreadable = {}
             notes, problems = self._read_notes()
+            self._problems = problems
             changed = False
             by_id: dict[str, list[Note]] = {}
             for note in notes:
@@ -502,7 +517,7 @@ class VaultStore:
             missing = set()
             for state in self._all_states():
                 ident = state["identifier"]
-                if ident in seen or self._retired(ident):
+                if ident in seen or self._retired(ident) or state.get("head_forgotten"):
                     continue
                 if state.get("path") in self._unreadable:
                     continue  # served from history until the note parses again
@@ -569,6 +584,9 @@ class VaultStore:
         values = self._note_values(note)
         status = self._status_for(note.folder)
         fp = fingerprint(note.body, values["title"], values["tags"], values["source"], values["source_title"])
+        if state.get("head_forgotten") and fp == state.get("forgotten_fingerprint"):
+            self._problems.append({"path": note.rel, "problem": "content of a forgotten revision; note ignored"})
+            return False
         approved = state.get("status") == "proposed" and status == "memory"
         if fp != state.get("fingerprint"):
             provenance = list(state.get("provenance") or []) + self._file_entry("edited")
@@ -615,7 +633,7 @@ class VaultStore:
 
     def _write_index(self) -> None:
         lines = ["# Memories", "", "Written by the memory server. Changes here are overwritten.", ""]
-        states = [s for s in self._all_states() if s["identifier"] not in self._missing]
+        states = [s for s in self._all_states() if s["identifier"] not in self._missing and not s.get("head_forgotten")]
         for status, heading in (("memory", None), ("proposed", "## Inbox")):
             group = sorted((s for s in states if s.get("status") == status), key=lambda s: (s.get("title") or "").lower())
             if heading and group:
@@ -645,6 +663,8 @@ class VaultStore:
             out["source"] = source["target"]
             if source.get("title"):
                 out["source_title"] = source["title"]
+        # Derived at read time (SPEC I-13): traceable to a person.
+        out["auditable"] = any(p.get("kind") == "human" for p in rec.get("provenance") or [])
         saved_by, edited_by = _authors(rec.get("provenance"))
         if saved_by:
             out["saved_by"] = saved_by
@@ -657,33 +677,31 @@ class VaultStore:
         return out
 
     def _visible(self, state: dict[str, Any], include_proposals: bool) -> bool:
-        if state["identifier"] in self._missing or self._retired(state["identifier"]):
+        if state["identifier"] in self._missing or self._retired(state["identifier"]) or state.get("head_forgotten"):
             return False
         return include_proposals or state.get("status") != "proposed"
 
     def lookup(self, identifier: str, *, rev: str | None = None, include_proposals: bool = False) -> dict[str, Any]:
         with self._lock:
             self.scan()
-            if self._retired(identifier):
-                return {"error": "not_found", "identifier": identifier}
-            state = self._state(identifier)
+            # Runtime 4.3: one not_found for unknown, forgotten and hidden alike.
+            state = None if self._retired(identifier) else self._state(identifier)
             if state is None:
-                return {"error": "not_found", "identifier": identifier}
+                return dict(NOT_FOUND)
             if rev and rev != state["rev"]:
-                if self._rev_forgotten(identifier, rev):
-                    return {"error": "not_found", "identifier": identifier, "rev": rev}
+                if self._rev_forgotten(identifier, rev) or state.get("status") == "proposed" and not include_proposals:
+                    return dict(NOT_FOUND)
                 rec = self._read_json(self._history_path(identifier, rev))
                 if not isinstance(rec, dict):
-                    return {"error": "not_found", "identifier": identifier, "rev": rev}
+                    return dict(NOT_FOUND)
                 out = self._runtime(rec, None)
                 out["current_rev"] = state["rev"]
                 return {"results": [{"memory": out}]}
             if not self._visible(state, include_proposals):
-                detail = "note missing from the vault" if identifier in self._missing else "proposal waiting for approval"
-                return {"error": "not_found", "identifier": identifier, "detail": detail}
+                return dict(NOT_FOUND)
             rec = self._current(state)
             if rec is None:
-                return {"error": "not_found", "identifier": identifier}
+                return dict(NOT_FOUND)
             return {"results": [{"memory": self._runtime(rec, state)}]}
 
     def recall(
@@ -694,18 +712,32 @@ class VaultStore:
         limit: int = 5,
         include_proposals: bool = False,
         valid_at: str | None = None,
+        path_prefix: str | None = None,
+        created_after: str | None = None,
+        created_before: str | None = None,
     ) -> dict[str, Any]:
-        """Short results for voice: the first 300 characters of each body. Lookup gives the rest."""
+        """Short results for voice: the first 300 characters of each body. Lookup gives the rest.
+
+        Filters follow runtime 4.2: every tag must match, and a memory is valid at
+        `valid_at` (default now) when valid_from <= valid_at < valid_until.
+        """
+        at = _ts(valid_at) or _ts(now_iso())
+        after, before = _ts(created_after), _ts(created_before)
         with self._lock:
             self.scan()
-            at = valid_at or now_iso()
             candidates = []
             for state in self._all_states():
                 if not self._visible(state, include_proposals):
                     continue
                 if tags and not set(tags) <= set(state.get("tags") or []):
                     continue
-                if state.get("valid_until") and state["valid_until"] <= at:
+                if path_prefix and not (state.get("path") or "").startswith(path_prefix):
+                    continue
+                created = _ts(state["created_at"])
+                if (after and created and created < after) or (before and created and created >= before):
+                    continue
+                start, end = _ts(state.get("valid_from")), _ts(state.get("valid_until"))
+                if (start and at < start) or (end and at >= end):
                     continue
                 rec = self._current(state)
                 if rec is not None:
@@ -785,12 +817,26 @@ class VaultStore:
         idempotency_key: str | None = None,
         principal: dict[str, str] | None = None,
         path: str | None = None,
+        origin: str | None = None,
     ) -> dict[str, Any]:
+        """Create or revise. `path` is ignored: the server names files. `origin` addresses
+        the memory on a revise (runtime 4.1) and is ignored on a create."""
         agent = (principal or {}).get("agent") or self.origin
+        if identifier and origin and origin != self.origin:
+            return {"outcome": "rejected", "reason": "unknown_identifier", "identifier": identifier}
         body = note_body(body or "")
         if not body:
             return {"outcome": "rejected", "reason": "invalid", "detail": "body is empty"}
+        if supersedes and not identifier:
+            return {"outcome": "rejected", "reason": "invalid", "detail": "supersedes needs identifier"}
+        if any(looks_like_credential(t) for t in (body, title or "", source or "")):
+            return {"outcome": "rejected", "reason": "invalid", "detail": "looks like a credential; credentials are not memory"}
         links = [dict(link) for link in links or [] if isinstance(link, dict)]
+        ignored_links = [
+            l for l in links
+            if l.get("rel") == "supersedes" and (not identifier or l.get("target") == identifier)
+        ]
+        links = [l for l in links if l not in ignored_links]
         if source is None:
             cited = next((l for l in links if l.get("rel") == "supported_by" and l.get("target")), None)
             if cited:
@@ -832,6 +878,11 @@ class VaultStore:
                     self._recent_saves[dup_key] = (now, result)
             if path is not None:
                 result.setdefault("ignored", []).append("path")
+            if origin is not None and not identifier:
+                result.setdefault("ignored", []).append("origin")
+            if ignored_links:
+                # Revision order comes from supersedes; the store writes that link itself.
+                result.setdefault("ignored", []).append("links:supersedes")
             self._remember_key(agent, idempotency_key, result)
             return result
 
@@ -927,26 +978,23 @@ class VaultStore:
                 return {"outcome": "rejected", "reason": "not_found", "identifier": identifier}
             if rev:
                 if rev == state["rev"]:
-                    return {"outcome": "rejected", "reason": "invalid", "identifier": identifier,
-                            "detail": "rev is the current revision; revise first or forget the whole memory"}
+                    result = self._forget_head(state, reason, by, now)
+                    self._remember_key(agent or self.origin, idempotency_key, result)
+                    return result
                 hist = self._history_path(identifier, rev)
                 rec = self._read_json(hist)
                 if not isinstance(rec, dict):
-                    return {"outcome": "rejected", "reason": "not_found", "identifier": identifier, "rev": rev}
+                    if self._rev_forgotten(identifier, rev):
+                        return {"outcome": "forgotten", "identifier": identifier, "rev": rev, "already": True}
+                    return {"outcome": "rejected", "reason": "invalid", "identifier": identifier,
+                            "detail": "rev names no revision of this memory"}
                 hist.unlink()
                 tomb = {"identifier": identifier, "rev": rev, "checksum": rec.get("checksum"),
                         "forgotten_at": now, "reason": reason, "provenance": by}
                 self._write_json(self._tombstone_dir / f"{identifier}@{rev}.json", tomb)
                 result = {"outcome": "forgotten", "identifier": identifier, "rev": rev, "forgotten_at": now}
             else:
-                note = self.vault / state["path"]
-                if note.is_file():
-                    try:
-                        fm, _ = parse_note(note.read_bytes().decode("utf-8"))
-                        if str(fm.get("identifier")) == identifier:
-                            note.unlink()
-                    except (OSError, UnicodeDecodeError, NoteError):
-                        pass
+                self._delete_note(state)
                 shutil.rmtree(self._history_dir / identifier, ignore_errors=True)
                 for old in self._tombstone_dir.glob(f"{identifier}@*.json"):
                     old.unlink()
@@ -959,6 +1007,45 @@ class VaultStore:
                 result = {"outcome": "forgotten", "identifier": identifier, "forgotten_at": now}
             self._remember_key(agent or self.origin, idempotency_key, result)
             return result
+
+    def _delete_note(self, state: dict[str, Any]) -> None:
+        note = self.vault / state["path"]
+        if not note.is_file():
+            return
+        try:
+            fm, _ = parse_note(note.read_bytes().decode("utf-8"))
+            if str(fm.get("identifier")) == state["identifier"]:
+                note.unlink()
+        except (OSError, UnicodeDecodeError, NoteError):
+            pass
+
+    def _forget_head(self, state: dict[str, Any], reason: str, by: list[dict[str, Any]], now: str) -> dict[str, Any]:
+        """Forget the current revision (runtime 3.3 rule 3).
+
+        No earlier revision becomes current again. The memory serves nothing until
+        a new revision supersedes the forgotten one. The note is deleted, and the
+        state keeps no title, tags, source or links of the forgotten revision.
+        """
+        identifier, rev = state["identifier"], state["rev"]
+        if state.get("head_forgotten"):
+            return {"outcome": "forgotten", "identifier": identifier, "rev": rev, "already": True}
+        rec = self._current(state) or {}
+        self._delete_note(state)
+        self._history_path(identifier, rev).unlink(missing_ok=True)
+        tomb = {"identifier": identifier, "rev": rev, "checksum": rec.get("checksum", state.get("checksum")),
+                "forgotten_at": now, "reason": reason, "provenance": by}
+        self._write_json(self._tombstone_dir / f"{identifier}@{rev}.json", tomb)
+        state.update({
+            "head_forgotten": True,
+            "forgotten_fingerprint": state.get("fingerprint"),
+            "fingerprint": None,
+            "title": None, "tags": None, "source": None, "source_title": None,
+            "links": [], "checksum": None, "writeback": False,
+        })
+        self._write_json(self._state_path(identifier), state)
+        self._recent_saves = {k: v for k, v in self._recent_saves.items() if v[1].get("identifier") != identifier}
+        self._write_index()
+        return {"outcome": "forgotten", "identifier": identifier, "rev": rev, "forgotten_at": now}
 
     # ------------------------------------------------------------- export
 
@@ -990,7 +1077,7 @@ class VaultStore:
                 elif state["identifier"] not in self._missing:
                     rec = self._current(state)
                     if rec is not None:
-                        memories.append(rec)
+                        memories.append({**rec, "path": state["path"]})
             tombstones = [t for t in (self._read_json(p) for p in sorted(self._tombstone_dir.glob("*.json"))) if t]
             manifest = self.manifest()
             if history:
@@ -1000,7 +1087,7 @@ class VaultStore:
     def info(self) -> dict[str, Any]:
         with self._lock:
             self.scan()
-            states = [s for s in self._all_states() if not self._retired(s["identifier"])]
+            states = [s for s in self._all_states() if not self._retired(s["identifier"]) and not s.get("head_forgotten")]
             return {
                 "protocol_version": "0.6",
                 "origin": self.origin,
@@ -1012,6 +1099,20 @@ class VaultStore:
                 "problems": self._problems,
                 "file_editor": self.file_editor,
             }
+
+
+def _ts(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def looks_like_credential(text: str) -> bool:
+    return any(p.search(text) for p in CREDENTIAL_PATTERNS)
 
 
 def _authors(provenance: list[dict[str, Any]] | None) -> tuple[str | None, str | None]:

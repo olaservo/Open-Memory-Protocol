@@ -356,7 +356,7 @@ def test_reachy_saves_wait_in_inbox(vault):
     assert r["path"].startswith("inbox/") and r["status"] == "proposed"
     assert props(note(vault, r))[0]["status"] == "proposed"
     assert vault.recall("resources")["results"] == []
-    assert vault.lookup(r["identifier"])["error"] == "not_found"
+    assert vault.lookup(r["identifier"]) == {"error": "not_found"}
     assert vault.recall("resources", include_proposals=True)["results"][0]["status"] == "proposed"
 
 
@@ -468,3 +468,92 @@ def test_state_is_plain_json(vault):
     r = save(vault)
     state = json.loads((vault.vault / ".omp" / "state" / f"{r['identifier']}.json").read_text(encoding="utf-8"))
     assert state["rev"] == r["rev"] and state["path"] == r["path"]
+
+
+# ------------------------------------------------------- runtime details
+
+
+def test_not_found_is_one_shape(vault):
+    r = save(vault, principal=REACHY)
+    import uuid as _uuid
+
+    assert vault.lookup(str(_uuid.uuid4())) == {"error": "not_found"}
+    assert vault.lookup(r["identifier"]) == {"error": "not_found"}
+
+
+def test_auditable_when_a_person_is_in_provenance(tmp_path):
+    vault = make(tmp_path, file_editor=None)
+    agent_only = save(vault)
+    instructed = save(vault, body="Other.", provenance_hint=[{"id": "user:ola", "contribution": "instructed"}])
+    assert current(vault, agent_only["identifier"])["auditable"] is False
+    assert current(vault, instructed["identifier"])["auditable"] is True
+
+
+def test_credentials_are_not_saved(vault):
+    for secret in ("key sk-proj1234567890abcdefghijklmnop", "AKIAIOSFODNN7EXAMPLE", "-----BEGIN RSA PRIVATE KEY-----\nMIIE"):
+        out = vault.remember(secret, principal=CLAUDE)
+        assert out["outcome"] == "rejected" and out["reason"] == "invalid"
+    assert list((vault.vault / "memories").iterdir()) == []
+
+
+def test_supersedes_without_identifier_is_invalid(vault):
+    out = vault.remember("x", supersedes=["abc"], principal=CLAUDE)
+    assert out["outcome"] == "rejected" and out["reason"] == "invalid"
+
+
+def test_caller_supersedes_links_are_ignored_and_listed(vault):
+    r = save(vault)
+    u = vault.remember("second", identifier=r["identifier"], supersedes=[r["rev"]], principal=CLAUDE,
+                       links=[{"rel": "supersedes", "target": r["identifier"], "rev": "forged"}])
+    assert u["outcome"] == "updated" and "links:supersedes" in u["ignored"]
+    m = current(vault, r["identifier"])
+    assert [l["rev"] for l in m["links"] if l["rel"] == "supersedes"] == [r["rev"]]
+
+
+def test_recall_validity_window_is_half_open(vault):
+    a = save(vault, body="Window alpha.", valid_from="2026-01-01T00:00:00Z", valid_until="2026-02-01T00:00:00Z")
+    ids = lambda at: [h["identifier"] for h in vault.recall("window", valid_at=at)["results"]]
+    assert ids("2026-01-01T00:00:00Z") == [a["identifier"]]
+    assert ids("2026-02-01T00:00:00Z") == []
+    assert ids("2025-12-31T23:59:59Z") == []
+
+
+def test_forgetting_the_current_revision_does_not_roll_back(vault):
+    r = save(vault)
+    path = note(vault, r)
+    edit_body(path, "Changed.")
+    vault.scan()
+    head = current(vault, r["identifier"])["rev"]
+    out = vault.forget(r["identifier"], rev=head, principal=CLAUDE)
+    assert out["outcome"] == "forgotten"
+    assert not path.exists()
+    assert vault.lookup(r["identifier"]) == {"error": "not_found"}
+    assert vault.lookup(r["identifier"], rev=head) == {"error": "not_found"}
+    assert vault.recall("resources")["results"] == [] and vault.info()["missing"] == []
+    assert current(vault, r["identifier"], rev=r["rev"])["body"] == "MCP resources are read by URI."
+    leftovers = [p for p in (vault.vault / ".omp").rglob("*") if p.is_file() and b"Changed." in p.read_bytes()]
+    assert leftovers == []
+    stale = vault.remember("again", identifier=r["identifier"], supersedes=[r["rev"]], principal=CLAUDE)
+    assert stale["reason"] == "stale"
+    new = vault.remember("Written after the forget.", identifier=r["identifier"], supersedes=[head], principal=CLAUDE)
+    assert new["outcome"] == "updated"
+    assert current(vault, r["identifier"])["body"] == "Written after the forget."
+
+
+def test_forgotten_head_restored_from_trash_is_ignored(vault):
+    r = save(vault)
+    path = note(vault, r)
+    data = path.read_bytes()
+    vault.forget(r["identifier"], rev=r["rev"], principal=CLAUDE)
+    path.write_bytes(data)
+    assert vault.lookup(r["identifier"]) == {"error": "not_found"}
+    assert "forgotten revision" in vault.info()["problems"][0]["problem"]
+
+
+def test_origin_addresses_a_revise_and_is_ignored_on_create(vault):
+    r = vault.remember("x", title="t", principal=CLAUDE, origin="somewhere-else")
+    assert r["outcome"] == "created" and "origin" in r["ignored"]
+    other = vault.remember("y", identifier=r["identifier"], supersedes=[r["rev"]], origin="somewhere-else", principal=CLAUDE)
+    assert other["reason"] == "unknown_identifier"
+    ok = vault.remember("y", identifier=r["identifier"], supersedes=[r["rev"]], origin=vault.origin, principal=CLAUDE)
+    assert ok["outcome"] == "updated" and "ignored" not in ok

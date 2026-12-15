@@ -1,0 +1,333 @@
+{
+  "conformance": {
+    "store_name": "VaultStore",
+    "passed": 6,
+    "failed": 3,
+    "na": 23,
+    "checks": [
+      {
+        "check_id": "MIN-01",
+        "profile": "minimal",
+        "name": "Required fields & schema validity",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "MIN-02",
+        "profile": "minimal",
+        "name": "Lowercase RFC 9562 UUID & exact UTF-8 equality",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "MIN-03",
+        "profile": "minimal",
+        "name": "Unknown extension field preservation",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "MIN-04",
+        "profile": "minimal",
+        "name": "Distinct evidence vs links verbatim preservation",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "MIN-05",
+        "profile": "minimal",
+        "name": "Dangling links kept & marked dangling=true",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "MIN-06",
+        "profile": "minimal",
+        "name": "Tombstone privacy & anti-resurrection",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "MIN-07",
+        "profile": "minimal",
+        "name": "Inline spec_flat & runtime_nested shapes (tombstones first)",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "MIN-08",
+        "profile": "minimal",
+        "name": "Bundle streaming interchange (dir/tar/zip)",
+        "status": "N/A",
+        "detail": "Store does not support bundle exchange"
+      },
+      {
+        "check_id": "MIN-09",
+        "profile": "minimal",
+        "name": "ZipSlip & stub body_uri path-traversal rejection",
+        "status": "N/A",
+        "detail": "Store does not support bundle exchange"
+      },
+      {
+        "check_id": "MIN-10",
+        "profile": "minimal",
+        "name": "Partial selection import non-deletion",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "MIN-11",
+        "profile": "minimal",
+        "name": "Idempotent re-import & checksum-conflict rejection (SPEC.md:362)",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "AUD-01",
+        "profile": "audit",
+        "name": "SPEC.md:60 SHA-256 checksum (shortest decimal, base64, stub)",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "AUD-02",
+        "profile": "audit",
+        "name": "Proposed I-3b accountable human validation",
+        "status": "PASS",
+        "detail": "Proposed I-3b accountability verified (1 human, >1 human flag, non-human forbidden)"
+      },
+      {
+        "check_id": "AUD-03",
+        "profile": "audit",
+        "name": "Lineage reconstruction via links and evidence",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "AUD-04",
+        "profile": "audit",
+        "name": "shared_memory multi-hop access.imported RFC 8785 checksum",
+        "status": "N/A",
+        "detail": "Store does not support inline exchange"
+      },
+      {
+        "check_id": "MD-01",
+        "profile": "markdown",
+        "name": "U-15 plain .md derivation & stable write-back",
+        "status": "N/A",
+        "detail": "Store is not Markdown-backed"
+      },
+      {
+        "check_id": "MD-02",
+        "profile": "markdown",
+        "name": "Non-.md sidecar & frontmatter-over-sidecar precedence",
+        "status": "N/A",
+        "detail": "Store is not Markdown-backed"
+      },
+      {
+        "check_id": "MD-03",
+        "profile": "markdown",
+        "name": "Root MEMORY.md index presence",
+        "status": "N/A",
+        "detail": "Store is not Markdown-backed"
+      },
+      {
+        "check_id": "MD-04",
+        "profile": "markdown",
+        "name": "Markdown body byte exactness",
+        "status": "N/A",
+        "detail": "Store is not Markdown-backed"
+      },
+      {
+        "check_id": "MD-05",
+        "profile": "markdown",
+        "name": "memory.path traversal guard & opaque rev ledger safety",
+        "status": "N/A",
+        "detail": "Store is not Markdown-backed"
+      },
+      {
+        "check_id": "RT-01",
+        "profile": "runtime",
+        "name": "remember bare-string shorthand & receipts (created/updated/branched/rejected)",
+        "status": "FAIL",
+        "detail": "Concurrent revision did not return branched receipt: {'receipt': {'outcome': 'rejected', 'reason': 'stale', 'current_rev': '28e0a375aab984e1'}, 'identifier': '173d9d20-2a78-4b63-8cd2-1e21189f2033'}"
+      },
+      {
+        "check_id": "RT-02",
+        "profile": "runtime",
+        "name": "Principal-scoped idempotency_key",
+        "status": "PASS",
+        "detail": "idempotency_key replays identically per principal and isolates across principals"
+      },
+      {
+        "check_id": "RT-03",
+        "profile": "runtime",
+        "name": "Trust boundary under system_fields='ignore'",
+        "status": "PASS",
+        "detail": "Trust boundary verified under system_fields='ignore' (raw fields, self-supersedes, hints, origin-on-revise)"
+      },
+      {
+        "check_id": "RT-04",
+        "profile": "runtime",
+        "name": "Trust boundary under system_fields='reject'",
+        "status": "N/A",
+        "detail": "Store only declares system_fields='ignore'"
+      },
+      {
+        "check_id": "RT-05",
+        "profile": "runtime",
+        "name": "Credential guard (SPEC.md:317)",
+        "status": "PASS",
+        "detail": "Credential guard blocked API key, AWS key, and private key payloads"
+      },
+      {
+        "check_id": "RT-06",
+        "profile": "runtime",
+        "name": "Withheld read fields (scope/access/checksum never returned)",
+        "status": "PASS",
+        "detail": "Withheld fields (scope/access/checksum/tombstones) never returned on recall/lookup"
+      },
+      {
+        "check_id": "RT-07",
+        "profile": "runtime",
+        "name": "recall filters (tags AND, path_prefix, created window, half-open valid_at)",
+        "status": "FAIL",
+        "detail": "path_prefix filter mismatch: expected {e142c43d-c555-49a0-b156-fed2ee1d6fb2}, got set()"
+      },
+      {
+        "check_id": "RT-08",
+        "profile": "runtime",
+        "name": "lookup exact/multi-head/not_found/unavailable/no validity filter",
+        "status": "FAIL",
+        "detail": "Unexpected KeyError: 'rev'"
+      },
+      {
+        "check_id": "RT-09",
+        "profile": "runtime",
+        "name": "forget reason enum, not_found vs forbidden, non-rollback & Issue #60 snapshot",
+        "status": "PASS",
+        "detail": "forget verified: reason enum, not_found vs forbidden, idempotency, non-rollback, Issue #60 snapshot"
+      },
+      {
+        "check_id": "PAS-01",
+        "profile": "passive",
+        "name": "observe non-blocking side-effect capture",
+        "status": "N/A",
+        "detail": "Store does not support passive observe"
+      },
+      {
+        "check_id": "PAS-02",
+        "profile": "passive",
+        "name": "decorate fail-open on timeout and backend error",
+        "status": "N/A",
+        "detail": "Store does not support passive decorate"
+      },
+      {
+        "check_id": "PAS-03",
+        "profile": "passive",
+        "name": "decorate strict subset of recall invariant",
+        "status": "N/A",
+        "detail": "Store does not support passive decorate"
+      }
+    ],
+    "summary_by_profile": {
+      "minimal": {
+        "passed": 0,
+        "failed": 0,
+        "na": 11
+      },
+      "audit": {
+        "passed": 1,
+        "failed": 0,
+        "na": 3
+      },
+      "markdown": {
+        "passed": 0,
+        "failed": 0,
+        "na": 5
+      },
+      "runtime": {
+        "passed": 5,
+        "failed": 3,
+        "na": 1
+      },
+      "passive": {
+        "passed": 0,
+        "failed": 0,
+        "na": 3
+      }
+    }
+  },
+  "fuzz": {
+    "seed": 1337,
+    "bundle_count": 250,
+    "passed": 2,
+    "failed": 4,
+    "all_passed": false,
+    "cases": [
+      {
+        "case_id": "_FUZZ_PERMUTATION_CHAIN",
+        "name": "_fuzz_permutation_chain",
+        "status": "FAIL",
+        "detail": "Unexpected AttributeError: 'VaultForOmpEval' object has no attribute 'import_inline'",
+        "metrics": {}
+      },
+      {
+        "case_id": "_FUZZ_DROPPED_INTERMEDIATES_ANCESTORS",
+        "name": "_fuzz_dropped_intermediates_ancestors",
+        "status": "FAIL",
+        "detail": "Unexpected AttributeError: 'VaultForOmpEval' object has no attribute 'import_inline'",
+        "metrics": {}
+      },
+      {
+        "case_id": "_FUZZ_CYCLIC_RELATES_TO",
+        "name": "_fuzz_cyclic_relates_to",
+        "status": "FAIL",
+        "detail": "Unexpected AttributeError: 'VaultForOmpEval' object has no attribute 'import_inline'",
+        "metrics": {}
+      },
+      {
+        "case_id": "FUZZ-04",
+        "name": "Malformed JSONL bundle atomic rejection",
+        "status": "PASS",
+        "detail": "Skipped (store has no bundle import)",
+        "metrics": {
+          "skipped": true
+        }
+      },
+      {
+        "case_id": "_FUZZ_UNICODE_OPAQUE_REV_YAML",
+        "name": "_fuzz_unicode_opaque_rev_yaml",
+        "status": "FAIL",
+        "detail": "Unexpected AttributeError: 'VaultForOmpEval' object has no attribute 'import_inline'",
+        "metrics": {}
+      },
+      {
+        "case_id": "FUZZ-06",
+        "name": "Streaming bundle throughput (250 memories)",
+        "status": "PASS",
+        "detail": "Skipped (store has no bundle exchange)",
+        "metrics": {
+          "bundle_count": 250,
+          "export_ms": 0.0,
+          "import_ms": 0.0,
+          "total_ms": 0.0,
+          "export_memories_per_sec": 0.0,
+          "import_memories_per_sec": 0.0,
+          "roundtrip_memories_per_sec": 0.0,
+          "skipped": true
+        }
+      }
+    ],
+    "throughput": {
+      "bundle_count": 250,
+      "export_ms": 0.0,
+      "import_ms": 0.0,
+      "total_ms": 0.0,
+      "export_memories_per_sec": 0.0,
+      "import_memories_per_sec": 0.0,
+      "roundtrip_memories_per_sec": 0.0,
+      "skipped": true
+    }
+  }
+}

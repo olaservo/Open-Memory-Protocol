@@ -57,12 +57,18 @@ def create_vault_mcp(
         tags: list[str] | None = None,
         limit: int = 5,
         include_proposals: bool = False,
+        valid_at: str | None = None,
+        created_after: str | None = None,
+        created_before: str | None = None,
         ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Search memories. Each result has identifier, rev, title, source, source_title, updated_at,
         edited_by and the first 300 characters of the body. Use omp_lookup for the full memory."""
         principal(ctx, "omp_recall")
-        return store.recall(query, tags=tags, limit=limit, include_proposals=include_proposals)
+        return store.recall(
+            query, tags=tags, limit=limit, include_proposals=include_proposals,
+            valid_at=valid_at, created_after=created_after, created_before=created_before,
+        )
 
     @mcp.tool()
     def omp_lookup(
@@ -125,7 +131,8 @@ def create_vault_mcp(
         idempotency_key: str | None = None,
         ctx: Context | None = None,
     ) -> dict[str, Any]:
-        """Erase a memory and its history, leaving a tombstone. With rev, erase one earlier revision only.
+        """Erase a memory and its history, leaving a tombstone. With rev, erase that revision only; if it is
+        the current one, the memory serves nothing until a new revision supersedes it.
         reason: user_request, legal, retention_expiry or error."""
         return store.forget(identifier, reason, rev=rev, principal=principal(ctx, "omp_forget"), idempotency_key=idempotency_key)
 
