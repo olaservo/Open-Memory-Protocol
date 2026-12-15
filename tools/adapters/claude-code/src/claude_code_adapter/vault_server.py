@@ -33,7 +33,12 @@ def create_vault_mcp(
             "Open Memory Protocol memories kept as notes in an Obsidian vault. "
             "omp_recall searches and returns short results. omp_lookup reads one memory in full, "
             "or an earlier revision by rev. omp_remember saves or revises. "
-            "A note the vault owner edits in Obsidian becomes a new revision; edited_by says who edited it."
+            "To revise, pass identifier and supersedes with the current rev; a stale rejection means "
+            "the note changed or is still being edited, so look it up again. "
+            "A note the vault owner edits in Obsidian becomes a new revision once it has been unchanged "
+            "for a few seconds, and edited_by says who edited it. "
+            "Saves from a client that needs approval go to inbox/ as proposals until the owner moves them "
+            "to memories/; such a client can revise only its own proposals."
         ),
     )
 
