@@ -188,19 +188,21 @@ def test_write_back_updates_properties_and_keeps_body_bytes(vault):
     assert path.read_bytes().split(b"\n---\n", 1)[1] == before
 
 
-def test_write_back_waits_until_the_note_is_quiet(tmp_path):
+def test_edit_is_recorded_once_the_note_is_quiet(tmp_path):
     vault = make(tmp_path, quiet_seconds=3600)
     r = save(vault)
     path = note(vault, r)
-    edit_body(path, "Typing...")
-    vault.scan()
+    for text in ("Typ", "Typing", "Typing done."):
+        edit_body(path, text)
+        vault.scan()
     assert props(path)[0]["rev"] == r["rev"]
-    new_rev = current(vault, r["identifier"])["rev"]
-    assert new_rev != r["rev"]
+    assert current(vault, r["identifier"])["rev"] == r["rev"]
     old = time.time() - 7200
     os.utime(path, (old, old))
     vault.scan()
-    assert props(path)[0]["rev"] == new_rev
+    m = current(vault, r["identifier"])
+    assert m["body"] == "Typing done." and m["ancestors"] == [r["rev"]]
+    assert props(path)[0]["rev"] == m["rev"]
 
 
 def test_edit_without_file_editor_adds_no_provenance(tmp_path):
@@ -367,8 +369,10 @@ def test_moving_a_proposal_into_memories_records_approval(vault):
     path.rename(moved)
     vault.scan()
     m = current(vault, r["identifier"])
-    assert m["rev"] == r["rev"]
+    assert m["rev"] != r["rev"] and m["ancestors"] == [r["rev"]] and m["body"] == "MCP resources are read by URI."
     assert [(p["id"], p["contribution"]) for p in m["provenance"]] == [("agent:reachy", "authored"), ("user:ola", "approved")]
+    proposal = current(vault, r["identifier"], rev=r["rev"])
+    assert [p["contribution"] for p in proposal["provenance"]] == ["authored"]
     assert "status" not in props(moved)[0]
     assert vault.recall("resources")["results"][0]["identifier"] == r["identifier"]
 
@@ -557,3 +561,154 @@ def test_origin_addresses_a_revise_and_is_ignored_on_create(vault):
     assert other["reason"] == "unknown_identifier"
     ok = vault.remember("y", identifier=r["identifier"], supersedes=[r["rev"]], origin=vault.origin, principal=CLAUDE)
     assert ok["outcome"] == "updated" and "ignored" not in ok
+
+
+# ------------------------------------------------------ review findings
+
+
+def test_rev_cannot_reach_outside_history(vault, tmp_path):
+    r = save(vault)
+    outside = tmp_path / "settings.json"
+    outside.write_text("{}", encoding="utf-8")
+    assert vault.lookup(r["identifier"], rev="../../../settings") == {"error": "not_found"}
+    out = vault.forget(r["identifier"], rev="..\\..\\..\\settings", principal=CLAUDE)
+    assert out["outcome"] == "rejected" and out["reason"] == "invalid"
+    assert outside.exists()
+    assert vault.lookup("../state/x") == {"error": "not_found"}
+
+
+def test_restoring_a_forgotten_earlier_revision_is_ignored(vault):
+    r = save(vault)
+    path = note(vault, r)
+    first = path.read_bytes()
+    edit_body(path, "Second version.")
+    vault.scan()
+    vault.forget(r["identifier"], rev=r["rev"], principal=CLAUDE)
+    path.write_bytes(first)
+    vault.scan()
+    assert current(vault, r["identifier"])["body"] == "Second version."
+    assert "forgotten revision" in vault.info()["problems"][0]["problem"]
+
+
+def test_forget_deletes_broken_notes_copies_and_receipts(vault):
+    r = save(vault, body="Ola's passport number is in the blue folder", title=None, idempotency_key="k")
+    path = note(vault, r)
+    copy = vault.vault / "memories" / "copy.md"
+    copy.write_bytes(path.read_bytes())
+    path.write_bytes(path.read_bytes().replace(b"title:", b"title: [unclosed", 1) if b"title:" in path.read_bytes()
+                     else path.read_bytes().replace(b"rev:", b"rev: [unclosed", 1))
+    assert vault.forget(r["identifier"], principal=CLAUDE)["outcome"] == "forgotten"
+    assert not path.exists() and not copy.exists()
+    leftovers = [p for p in vault.vault.rglob("*") if p.is_file() and b"passport" in p.read_bytes()]
+    assert leftovers == []
+
+
+def test_folder_named_like_a_note_is_skipped(vault):
+    (vault.vault / "memories" / "Archive.md").mkdir()
+    save(vault)
+    assert vault.recall("resources")["results"]
+
+
+def test_unwritable_handwritten_note_is_adopted_once(vault):
+    path = vault.vault / "memories" / "locked.md"
+    path.write_text("A note I cannot write to.", encoding="utf-8")
+    os.chmod(path, 0o444)
+    try:
+        for _ in range(3):
+            vault.recall("note")
+        assert list((vault.vault / ".omp" / "state").iterdir()) == []
+        assert any("cannot write" in p["problem"] for p in vault.info()["problems"])
+    finally:
+        os.chmod(path, 0o644)
+    vault.scan()
+    assert len(list((vault.vault / ".omp" / "state").iterdir())) == 1
+
+
+def test_caller_needing_approval_cannot_revise_a_memory(vault):
+    r = save(vault)
+    out = vault.remember("Changed by Reachy.", identifier=r["identifier"], supersedes=[r["rev"]], principal=REACHY)
+    assert out["outcome"] == "rejected" and out["reason"] == "forbidden"
+    p = save(vault, body="A proposal.", title="Proposal", principal=REACHY)
+    ok = vault.remember("A better proposal.", identifier=p["identifier"], supersedes=[p["rev"]], principal=REACHY)
+    assert ok["outcome"] == "updated" and note(vault, ok).parent.name == "inbox"
+
+
+def test_yaml_12_values_stay_as_written(vault):
+    r = save(vault)
+    path = note(vault, r)
+    text = path.read_text(encoding="utf-8")
+    text = text.replace('title: "MCP resources are read by URI"', "title: Yes")
+    text = text.replace("---\nMCP", "duration: 1:30\nflag: yes  # keep me\n---\nMCP")
+    path.write_bytes(text.encode("utf-8"))
+    vault.scan()
+    fm, _ = props(path)
+    assert fm["title"] == "Yes" and fm["duration"] == "1:30" and fm["flag"] == "yes"
+    assert "flag: yes  # keep me" in path.read_text(encoding="utf-8")
+
+
+def test_own_status_property_is_kept_in_memories(vault):
+    r = save(vault)
+    path = note(vault, r)
+    path.write_bytes(path.read_bytes().replace(b"---\nMCP", b"status: done\n---\nMCP"))
+    vault.scan()
+    vault.remember("second", identifier=r["identifier"], supersedes=[r["rev"]], principal=CLAUDE)
+    assert props(path)[0]["status"] == "done"
+
+
+def test_revise_does_not_overwrite_an_unrecorded_edit(tmp_path):
+    vault = make(tmp_path, quiet_seconds=3600)
+    r = save(vault)
+    path = note(vault, r)
+    edit_body(path, "Ola is typing this paragraph.")
+    out = vault.remember("agent text", identifier=r["identifier"], supersedes=[r["rev"]], principal=CLAUDE)
+    assert out["reason"] == "stale"
+    assert props(path)[1] == "Ola is typing this paragraph."
+    path.write_bytes(path.read_bytes().replace(b"title:", b"title: [broken", 1))
+    out = vault.remember("agent text", identifier=r["identifier"], supersedes=[r["rev"]], principal=CLAUDE)
+    assert out["reason"] == "stale" and b"Ola is typing" in path.read_bytes()
+
+
+def test_other_supported_by_links_are_kept_whole(vault):
+    other = "3c1d4e5f-0a1b-4c2d-8e3f-4a5b6c7d8e9f"
+    link = {"rel": "supported_by", "type": "memory", "target": other, "rev": "abc", "at": "2026-12-14T00:00:00Z"}
+    r = vault.remember("x", title="t", principal=CLAUDE, links=[link])
+    m = current(vault, r["identifier"])
+    assert link in m["links"] and "source" not in m
+
+
+def test_saving_again_after_the_note_was_deleted_writes_a_new_note(vault):
+    r = save(vault)
+    note(vault, r).unlink()
+    again = save(vault)
+    assert again["identifier"] != r["identifier"] and note(vault, again).exists()
+
+
+def test_byte_order_mark_and_empty_front_matter(vault):
+    bom = vault.vault / "memories" / "bom.md"
+    bom.write_bytes(b"\xef\xbb\xbf---\ntitle: With BOM\n---\nBody with a BOM.\n")
+    empty = vault.vault / "memories" / "empty.md"
+    empty.write_bytes(b"---\n---\nBody under empty properties.\n")
+    vault.scan()
+    titles = sorted(h["title"] for h in vault.recall("body")["results"])
+    assert titles == ["With BOM", "empty"]
+    assert vault.info()["problems"] == []
+    assert bom.read_bytes().count(b"---\n") == 2
+
+
+def test_comma_separated_tags(vault):
+    path = vault.vault / "memories" / "tagged.md"
+    path.write_text("---\ntags: a, b\n---\nTagged body.\n", encoding="utf-8")
+    vault.scan()
+    assert props(path)[0]["tags"] == ["a", "b"]
+    assert vault.scan() is False
+
+
+def test_export_after_forgetting_the_head_has_the_latest_remaining_revision(vault):
+    r = save(vault)
+    edit_body(note(vault, r), "Changed.")
+    vault.scan()
+    head = current(vault, r["identifier"])["rev"]
+    vault.forget(r["identifier"], rev=head, principal=CLAUDE)
+    exported = vault.export_all()
+    assert [m["rev"] for m in exported["memories"]] == [r["rev"]]
+    assert {t.get("rev") for t in exported["tombstones"]} == {head}

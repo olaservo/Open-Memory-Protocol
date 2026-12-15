@@ -150,7 +150,7 @@
         "profile": "runtime",
         "name": "remember bare-string shorthand & receipts (created/updated/branched/rejected)",
         "status": "FAIL",
-        "detail": "Concurrent revision did not return branched receipt: {'receipt': {'outcome': 'rejected', 'reason': 'stale', 'current_rev': '28e0a375aab984e1'}, 'identifier': '173d9d20-2a78-4b63-8cd2-1e21189f2033'}"
+        "detail": "Concurrent revision did not return branched receipt: {'receipt': {'outcome': 'rejected', 'reason': 'stale', 'current_rev': '9dff923e73fc1a5c'}, 'identifier': 'd45bd6c6-19a1-448a-8999-f1aa7508154b'}"
       },
       {
         "check_id": "RT-02",
@@ -192,7 +192,7 @@
         "profile": "runtime",
         "name": "recall filters (tags AND, path_prefix, created window, half-open valid_at)",
         "status": "FAIL",
-        "detail": "path_prefix filter mismatch: expected {e142c43d-c555-49a0-b156-fed2ee1d6fb2}, got set()"
+        "detail": "path_prefix filter mismatch: expected {e653cbca-f449-42e5-9ecb-19a83ee4318b}, got set()"
       },
       {
         "check_id": "RT-08",

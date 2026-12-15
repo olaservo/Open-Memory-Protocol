@@ -54,6 +54,8 @@ CONTENT_KEYS = ("title", "tags", "source", "source_title")
 SERVER_KEYS = tuple(k for k in NOTE_KEYS if k not in CONTENT_KEYS)
 
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# A rev names a file under .omp/history, so only plain characters are accepted.
+REV_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 FORGET_REASONS = ("user_request", "legal", "retention_expiry", "error")
 STOP_WORDS = frozenset(
     "the and for are was were what when where which who why how that this with from have has had "
@@ -141,6 +143,10 @@ class NoteError(ValueError):
 
 def parse_note(text: str) -> tuple[dict[str, Any], str]:
     """Front matter and normalized body. Raises NoteError when the front matter does not parse."""
+    text = text.removeprefix("\ufeff")
+    empty = _EMPTY_FM_RE.match(text)
+    if empty:
+        return {}, note_body(text[empty.end():])
     m = _FM_RE.match(text)
     if not m:
         if text.startswith("---"):
@@ -158,6 +164,38 @@ def parse_note(text: str) -> tuple[dict[str, Any], str]:
 
 
 _LEADING_BLANK_LINES = re.compile(r"\A(?:[ \t]*\n)+")
+_EMPTY_FM_RE = re.compile(r"\A---[ \t]*\r?\n---[ \t]*(?:\r?\n|\Z)")
+_TOP_KEY_RE = re.compile(r"^([^\s#\-'\"][^:]*?|'[^']*'|\"[^\"]*\")[ \t]*:(?:[ \t]|$)")
+
+
+def split_front_matter(text: str) -> tuple[str, str]:
+    """(front matter text without fences, everything after the closing fence), bytes as they are."""
+    text = text.removeprefix("\ufeff")
+    empty = _EMPTY_FM_RE.match(text)
+    if empty:
+        return "", text[empty.end():]
+    m = _FM_RE.match(text)
+    return (m.group(1), text[m.end():]) if m else ("", text)
+
+
+def merge_front_matter(raw: str, props: dict[str, Any], drop: set[str]) -> str:
+    """The server's properties first, then every other property as the person wrote it.
+
+    Top-level properties whose names are in `drop` are replaced. Other lines,
+    comments included, are kept verbatim and in order.
+    """
+    kept: list[str] = []
+    skipping = False
+    for line in raw.replace("\r\n", "\n").split("\n"):
+        m = _TOP_KEY_RE.match(line)
+        if m:
+            skipping = m.group(1).strip("'\"").strip() in drop
+        if not skipping:
+            kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    ours = dump_properties(props)
+    return "\n".join([ours] + kept) if kept else ours
 
 
 def note_body(text: str) -> str:
@@ -170,7 +208,7 @@ def _q(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def dump_properties(values: dict[str, Any], extra: dict[str, Any] | None = None) -> str:
+def dump_properties(values: dict[str, Any]) -> str:
     """Front matter text, without the --- fences. Strings are always double-quoted."""
     lines: list[str] = []
     for key in NOTE_KEYS:
@@ -182,8 +220,6 @@ def dump_properties(values: dict[str, Any], extra: dict[str, Any] | None = None)
             lines.extend(f"  - {_q(str(v))}" for v in value)
         else:
             lines.append(f"{key}: {_q(str(value))}")
-    if extra:
-        lines.append(yaml.safe_dump(extra, sort_keys=False, allow_unicode=True).rstrip("\n"))
     return "\n".join(lines)
 
 
@@ -200,7 +236,8 @@ def _as_tags(value: Any) -> list[str] | None:
     if isinstance(value, list):
         tags = [str(v).strip() for v in value if v is not None and str(v).strip()]
     else:
-        tags = [str(value).strip()] if str(value).strip() else []
+        # Obsidian also reads a comma-separated string as a list of tags.
+        tags = [t.strip() for t in str(value).split(",") if t.strip()]
     return tags or None
 
 
@@ -271,6 +308,8 @@ class VaultStore:
         return self._state_dir / f"{identifier}.json"
 
     def _history_path(self, identifier: str, rev: str) -> Path:
+        if not UUID_RE.fullmatch(identifier) or not REV_RE.fullmatch(rev):
+            raise ValueError("not a valid identifier and rev")
         return self._history_dir / identifier / f"{rev}.json"
 
     def _read_json(self, path: Path) -> Any:
@@ -299,6 +338,13 @@ class VaultStore:
     def _retired(self, identifier: str) -> bool:
         return (self._tombstone_dir / f"{identifier}.json").is_file()
 
+    def _drop_keys(self, folder: str, fm: dict[str, Any]) -> set[str]:
+        """Properties the server replaces. A person's own `status` in memories/ is theirs."""
+        drop = set(NOTE_KEYS)
+        if folder == MEMORIES and fm.get("status") not in (None, "proposed"):
+            drop.discard("status")
+        return drop
+
     def _rev_forgotten(self, identifier: str, rev: str) -> bool:
         return (self._tombstone_dir / f"{identifier}@{rev}.json").is_file()
 
@@ -312,10 +358,16 @@ class VaultStore:
                 if any(part.startswith(".") for part in path.relative_to(self.vault).parts):
                     continue
                 try:
+                    if not path.is_file():
+                        continue
                     raw = path.read_bytes()
                     mtime = path.stat().st_mtime
                     fm, body = parse_note(raw.decode("utf-8"))
                 except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    problems.append({"path": rel, "problem": f"cannot read: {exc.__class__.__name__}"})
+                    self._unreadable[rel] = exc.__class__.__name__
                     continue
                 except (UnicodeDecodeError, NoteError) as exc:
                     problems.append({"path": rel, "problem": str(exc) or exc.__class__.__name__})
@@ -438,10 +490,11 @@ class VaultStore:
             "status": "proposed" if state.get("status") == "proposed" else None,
         }
 
-    def _write_note(self, path: Path, state: dict[str, Any], body: str, extra: dict[str, Any] | None = None) -> None:
-        text = f"---\n{dump_properties(self._properties(state), extra)}\n---\n{body}\n"
+    def _write_note(self, path: Path, state: dict[str, Any], body: str, raw_fm: str = "", fm: dict[str, Any] | None = None) -> None:
+        folder = state["path"].split("/", 1)[0]
+        props = merge_front_matter(raw_fm, self._properties(state), self._drop_keys(folder, fm or {}))
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(text.encode("utf-8"))
+        path.write_bytes(f"---\n{props}\n---\n{body}\n".encode("utf-8"))
 
     def _write_back(self, note: Note, state: dict[str, Any]) -> bool:
         """Replace the note's front matter with the server's properties. The body bytes stay as they are."""
@@ -451,11 +504,13 @@ class VaultStore:
             text = note.path.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return False
-        m = _FM_RE.match(text)
-        rest = text[m.end():] if m else text
-        extra = {k: v for k, v in note.fm.items() if k not in NOTE_KEYS}
-        props = dump_properties(self._properties(state), extra)
-        note.path.write_bytes(f"---\n{props}\n---\n{rest}".encode("utf-8"))
+        raw, rest = split_front_matter(text)
+        props = merge_front_matter(raw, self._properties(state), self._drop_keys(note.folder, note.fm))
+        try:
+            note.path.write_bytes(f"---\n{props}\n---\n{rest}".encode("utf-8"))
+        except OSError as exc:
+            self._problems.append({"path": note.rel, "problem": f"cannot write properties: {exc.__class__.__name__}"})
+            return False
         return True
 
     def _quiet(self, note: Note) -> bool:
@@ -486,11 +541,15 @@ class VaultStore:
             notes, problems = self._read_notes()
             self._problems = problems
             changed = False
+            seen: set[str] = set()
             by_id: dict[str, list[Note]] = {}
             for note in notes:
                 ident = note.fm.get("identifier")
                 if ident is None:
-                    changed |= self._adopt_handwritten(note)
+                    adopted = self._adopt_handwritten(note)
+                    if adopted:
+                        seen.add(adopted)
+                        changed = True
                     continue
                 ident = str(ident)
                 if not UUID_RE.fullmatch(ident):
@@ -501,14 +560,19 @@ class VaultStore:
                     continue
                 by_id.setdefault(ident, []).append(note)
 
-            seen: set[str] = set()
             for ident, group in by_id.items():
                 state = self._state(ident)
-                group.sort(key=lambda n: (n.rel != (state or {}).get("path"), n.rel))
+                own_path = (state or {}).get("path")
+                seen.add(ident)
+                if own_path in self._unreadable:
+                    # The memory's own note is there but unreadable; a copy must not take its place.
+                    for dup in group:
+                        problems.append({"path": dup.rel, "problem": f"same identifier as {own_path}; copy ignored"})
+                    continue
+                group.sort(key=lambda n: (n.rel != own_path, n.rel))
                 for dup in group[1:]:
                     problems.append({"path": dup.rel, "problem": f"same identifier as {group[0].rel}; copy ignored"})
                 note = group[0]
-                seen.add(ident)
                 if state is None:
                     changed |= self._adopt(ident, note)
                 else:
@@ -541,10 +605,13 @@ class VaultStore:
     def _status_for(self, folder: str) -> str:
         return "proposed" if folder == INBOX else "memory"
 
-    def _adopt_handwritten(self, note: Note) -> bool:
-        """A note without an identifier, written by hand. Adopted once it is quiet and has a body."""
+    def _adopt_handwritten(self, note: Note) -> str | None:
+        """A note without an identifier, written by hand. Adopted once it is quiet and has a body.
+
+        Returns the new identifier, or None when the note was not adopted.
+        """
         if not note.body or not self._quiet(note):
-            return False
+            return None
         ident = str(uuid.uuid4())
         values = self._note_values(note)
         state = self._new_revision(
@@ -554,8 +621,12 @@ class VaultStore:
             media_type="text/markdown", provenance=self._file_entry("authored"),
             links=None, path=note.rel, status=self._status_for(note.folder),
         )
-        self._write_back(note, state)
-        return True
+        if not self._write_back(note, state):
+            # Without its identifier in the note the next scan would adopt it again.
+            self._state_path(ident).unlink(missing_ok=True)
+            shutil.rmtree(self._history_dir / ident, ignore_errors=True)
+            return None
+        return ident
 
     def _adopt(self, ident: str, note: Note) -> bool:
         """A note with an identifier but no state: copied in, or state was lost.
@@ -584,12 +655,18 @@ class VaultStore:
         values = self._note_values(note)
         status = self._status_for(note.folder)
         fp = fingerprint(note.body, values["title"], values["tags"], values["source"], values["source_title"])
-        if state.get("head_forgotten") and fp == state.get("forgotten_fingerprint"):
+        if fp in (state.get("forgotten_fingerprints") or []):
             self._problems.append({"path": note.rel, "problem": "content of a forgotten revision; note ignored"})
             return False
         approved = state.get("status") == "proposed" and status == "memory"
-        if fp != state.get("fingerprint"):
-            provenance = list(state.get("provenance") or []) + self._file_entry("edited")
+        if fp != state.get("fingerprint") and not self._quiet(note):
+            return False  # still being edited; recorded once the note is quiet
+        edited = fp != state.get("fingerprint")
+        if edited or (approved and self.file_editor):
+            # Revisions are never changed after the fact, so an approval is a revision of its own.
+            provenance = list(state.get("provenance") or [])
+            if edited:
+                provenance += self._file_entry("edited")
             if approved:
                 provenance += self._file_entry("approved")
             new = self._new_revision(
@@ -603,13 +680,6 @@ class VaultStore:
             state = new
             changed = True
         elif state.get("status") != status or state.get("path") != note.rel:
-            if approved and self.file_editor:
-                state["provenance"] = list(state.get("provenance") or []) + self._file_entry("approved")
-                hist = self._history_path(state["identifier"], state["rev"])
-                rec = self._read_json(hist)
-                if isinstance(rec, dict):
-                    rec["provenance"] = state["provenance"]
-                    self._write_json(hist, rec)
             if state.get("status") != status:
                 state["writeback"] = True
             state["status"] = status
@@ -618,8 +688,11 @@ class VaultStore:
             changed = True
         if not state.get("writeback"):
             expected = self._properties(state)
+            actual = dict(note.fm)
+            if "status" not in self._drop_keys(note.folder, note.fm):
+                actual.pop("status", None)
             for key in SERVER_KEYS:
-                if _norm(note.fm.get(key)) != _norm(expected.get(key)):
+                if _norm(actual.get(key)) != _norm(expected.get(key)):
                     state["writeback"] = True
                     self._write_json(self._state_path(state["identifier"]), state)
                     break
@@ -685,6 +758,8 @@ class VaultStore:
         with self._lock:
             self.scan()
             # Runtime 4.3: one not_found for unknown, forgotten and hidden alike.
+            if not UUID_RE.fullmatch(identifier or "") or (rev and not REV_RE.fullmatch(rev)):
+                return dict(NOT_FOUND)
             state = None if self._retired(identifier) else self._state(identifier)
             if state is None:
                 return dict(NOT_FOUND)
@@ -792,7 +867,7 @@ class VaultStore:
         return None
 
     def _remember_key(self, agent: str, key: str | None, result: dict[str, Any]) -> None:
-        if not key:
+        if not key or result.get("outcome") == "rejected":
             return
         now = time.time()
         data = self._read_json(self._idempotency_file) or {}
@@ -823,6 +898,8 @@ class VaultStore:
         """Create or revise. `path` is ignored: the server names files. `origin` addresses
         the memory on a revise (runtime 4.1) and is ignored on a create."""
         agent = (principal or {}).get("agent") or self.origin
+        if identifier and not UUID_RE.fullmatch(identifier):
+            return {"outcome": "rejected", "reason": "unknown_identifier", "identifier": identifier}
         if identifier and origin and origin != self.origin:
             return {"outcome": "rejected", "reason": "unknown_identifier", "identifier": identifier}
         body = note_body(body or "")
@@ -839,7 +916,12 @@ class VaultStore:
         ]
         links = [l for l in links if l not in ignored_links]
         if source is None:
-            cited = next((l for l in links if l.get("rel") == "supported_by" and l.get("target")), None)
+            # Only a plain URL citation becomes the note's source; any other link is kept whole.
+            cited = next((
+                l for l in links
+                if l.get("rel") == "supported_by" and l.get("target") and l.get("type") in (None, "url")
+                and set(l) <= {"rel", "type", "target", "title"}
+            ), None)
             if cited:
                 links.remove(cited)
                 source, source_title = str(cited["target"]), source_title or cited.get("title")
@@ -868,7 +950,7 @@ class VaultStore:
                 }
                 if dup_key in self._recent_saves:
                     first = self._recent_saves[dup_key][1]
-                    if self._state(first["identifier"]) is not None:
+                    if self._state(first["identifier"]) is not None and first["identifier"] not in self._missing:
                         return first
                 result = self._create(
                     body=body, title=title, tags=tags, source=source, source_title=source_title,
@@ -922,6 +1004,24 @@ class VaultStore:
                     "detail": "supersedes required with identifier"}
         if supersedes != [state["rev"]]:
             return {"outcome": "rejected", "reason": "stale", "identifier": identifier, "current_rev": state["rev"]}
+        if (principal or {}).get("agent") in self.approval_agents and state.get("status") != "proposed":
+            return {"outcome": "rejected", "reason": "forbidden", "identifier": identifier,
+                    "detail": "changes from this caller need approval; save a new memory instead"}
+        note_path = self.vault / state["path"]
+        raw_fm, fm = "", {}
+        if note_path.is_file():
+            try:
+                text = note_path.read_bytes().decode("utf-8")
+                fm, body_now = parse_note(text)
+                raw_fm = split_front_matter(text)[0]
+            except (OSError, UnicodeDecodeError, NoteError):
+                return {"outcome": "rejected", "reason": "stale", "identifier": identifier, "current_rev": state["rev"],
+                        "detail": "the note has changes that cannot be read yet"}
+            v = {"title": _as_text(fm.get("title")), "tags": _as_tags(fm.get("tags")),
+                 "source": _as_text(fm.get("source")), "source_title": _as_text(fm.get("source_title"))}
+            if fingerprint(body_now, v["title"], v["tags"], v["source"], v["source_title"]) != state.get("fingerprint"):
+                return {"outcome": "rejected", "reason": "stale", "identifier": identifier, "current_rev": state["rev"],
+                        "detail": "the note is being edited"}
         updated_at = now_iso()
         entries, ignored = provenance_for_write(principal, provenance_hint, updated_at, self.origin)
         new = self._new_revision(
@@ -937,14 +1037,7 @@ class VaultStore:
             valid_from=valid_from if valid_from is not None else state.get("valid_from"),
             valid_until=valid_until if valid_until is not None else state.get("valid_until"),
         )
-        note_path = self.vault / state["path"]
-        extra: dict[str, Any] = {}
-        try:
-            fm, _ = parse_note(note_path.read_bytes().decode("utf-8"))
-            extra = {k: v for k, v in fm.items() if k not in NOTE_KEYS}
-        except (OSError, UnicodeDecodeError, NoteError):
-            pass
-        self._write_note(note_path, new, body, extra)
+        self._write_note(note_path, new, body, raw_fm, fm)
         self._write_index()
         result: dict[str, Any] = {"outcome": "updated", "identifier": identifier, "rev": new["rev"], "path": new["path"]}
         if ignored:
@@ -965,6 +1058,11 @@ class VaultStore:
             return {"outcome": "rejected", "reason": "forbidden", "identifier": identifier}
         if reason not in FORGET_REASONS:
             return {"outcome": "rejected", "reason": "invalid", "detail": f"reason must be one of {', '.join(FORGET_REASONS)}"}
+        if not UUID_RE.fullmatch(identifier or ""):
+            return {"outcome": "rejected", "reason": "not_found", "identifier": identifier}
+        if rev is not None and not REV_RE.fullmatch(rev):
+            return {"outcome": "rejected", "reason": "invalid", "identifier": identifier,
+                    "detail": "rev names no revision of this memory"}
         with self._lock:
             cached = self._idempotent(agent or self.origin, idempotency_key)
             if cached:
@@ -990,6 +1088,8 @@ class VaultStore:
                     return {"outcome": "rejected", "reason": "invalid", "identifier": identifier,
                             "detail": "rev names no revision of this memory"}
                 hist.unlink()
+                state["forgotten_fingerprints"] = list(state.get("forgotten_fingerprints") or []) + [_record_fingerprint(rec)]
+                self._write_json(self._state_path(identifier), state)
                 tomb = {"identifier": identifier, "rev": rev, "checksum": rec.get("checksum"),
                         "forgotten_at": now, "reason": reason, "provenance": by}
                 self._write_json(self._tombstone_dir / f"{identifier}@{rev}.json", tomb)
@@ -1000,7 +1100,7 @@ class VaultStore:
                 for old in self._tombstone_dir.glob(f"{identifier}@*.json"):
                     old.unlink()
                 self._state_path(identifier).unlink(missing_ok=True)
-                self._recent_saves = {k: v for k, v in self._recent_saves.items() if v[1].get("identifier") != identifier}
+                self._purge_receipts(identifier)
                 tomb = {"identifier": identifier, "forgotten_at": now, "reason": reason, "provenance": by}
                 self._write_json(self._tombstone_dir / f"{identifier}.json", tomb)
                 self._missing.discard(identifier)
@@ -1010,15 +1110,34 @@ class VaultStore:
             return result
 
     def _delete_note(self, state: dict[str, Any]) -> None:
-        note = self.vault / state["path"]
-        if not note.is_file():
-            return
-        try:
-            fm, _ = parse_note(note.read_bytes().decode("utf-8"))
-            if str(fm.get("identifier")) == state["identifier"]:
-                note.unlink()
-        except (OSError, UnicodeDecodeError, NoteError):
-            pass
+        """Delete the memory's note and any copy of it.
+
+        The note at the memory's path is deleted even when its properties do not
+        parse, since it still holds the content.
+        """
+        own = self.vault / state["path"]
+        for folder in FOLDERS:
+            for path in (self.vault / folder).rglob("*.md"):
+                try:
+                    if not path.is_file():
+                        continue
+                    text = path.read_bytes().decode("utf-8", errors="replace")
+                    try:
+                        ident = str(parse_note(text)[0].get("identifier"))
+                    except NoteError:
+                        ident = state["identifier"] if path == own else None
+                    if ident == state["identifier"]:
+                        path.unlink()
+                except OSError as exc:
+                    self._problems.append({"path": path.relative_to(self.vault).as_posix(),
+                                           "problem": f"could not delete forgotten note: {exc.__class__.__name__}"})
+
+    def _purge_receipts(self, identifier: str) -> None:
+        data = self._read_json(self._idempotency_file) or {}
+        kept = {k: v for k, v in data.items() if (v.get("result") or {}).get("identifier") != identifier}
+        if kept != data:
+            self._write_json(self._idempotency_file, kept)
+        self._recent_saves = {k: v for k, v in self._recent_saves.items() if v[1].get("identifier") != identifier}
 
     def _forget_head(self, state: dict[str, Any], reason: str, by: list[dict[str, Any]], now: str) -> dict[str, Any]:
         """Forget the current revision (runtime 3.3 rule 3).
@@ -1036,15 +1155,18 @@ class VaultStore:
         tomb = {"identifier": identifier, "rev": rev, "checksum": rec.get("checksum", state.get("checksum")),
                 "forgotten_at": now, "reason": reason, "provenance": by}
         self._write_json(self._tombstone_dir / f"{identifier}@{rev}.json", tomb)
+        folder = state["path"].split("/", 1)[0]
         state.update({
             "head_forgotten": True,
-            "forgotten_fingerprint": state.get("fingerprint"),
+            "forgotten_fingerprints": list(state.get("forgotten_fingerprints") or []) + [state.get("fingerprint")],
             "fingerprint": None,
             "title": None, "tags": None, "source": None, "source_title": None,
             "links": [], "checksum": None, "writeback": False,
+            # The file name came from the title; the next revision gets a neutral one.
+            "path": f"{folder}/{identifier}.md",
         })
         self._write_json(self._state_path(identifier), state)
-        self._recent_saves = {k: v for k, v in self._recent_saves.items() if v[1].get("identifier") != identifier}
+        self._purge_receipts(identifier)
         self._write_index()
         return {"outcome": "forgotten", "identifier": identifier, "rev": rev, "forgotten_at": now}
 
@@ -1075,6 +1197,12 @@ class VaultStore:
                         rec = self._read_json(p)
                         if isinstance(rec, dict):
                             memories.append(rec)
+                elif state.get("head_forgotten"):
+                    for rev in state.get("ancestors") or []:
+                        rec = self._read_json(self._history_path(state["identifier"], rev)) if REV_RE.fullmatch(rev) else None
+                        if isinstance(rec, dict):
+                            memories.append(rec)
+                            break
                 elif state["identifier"] not in self._missing:
                     rec = self._current(state)
                     if rec is not None:
@@ -1114,6 +1242,11 @@ def _ts(value: Any) -> datetime | None:
 
 def looks_like_credential(text: str) -> bool:
     return any(p.search(text) for p in CREDENTIAL_PATTERNS)
+
+
+def _record_fingerprint(rec: dict[str, Any]) -> str:
+    source = next((l for l in rec.get("links") or [] if l.get("rel") == "supported_by" and l.get("type") == "url"), {})
+    return fingerprint(rec.get("body", ""), rec.get("title"), rec.get("tags"), source.get("target"), source.get("title"))
 
 
 def _authors(provenance: list[dict[str, Any]] | None) -> tuple[str | None, str | None]:

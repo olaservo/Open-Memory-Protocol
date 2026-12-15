@@ -114,5 +114,7 @@ def test_clients_file_rules(tmp_path):
         load_clients(write([{"token": "short", "agent": "agent:a"}]))
     with pytest.raises(ValueError, match="share a token"):
         load_clients(write([{"token": "a" * 32, "agent": "agent:a"}, {"token": "a" * 32, "agent": "agent:b"}]))
+    with pytest.raises(ValueError, match="share an agent"):
+        load_clients(write([{"token": "a" * 32, "agent": "agent:a"}, {"token": "b" * 32, "agent": "agent:a"}]))
     with pytest.raises(ValueError, match="no clients"):
         load_clients(write([]))

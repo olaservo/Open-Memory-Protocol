@@ -55,6 +55,8 @@ def load_clients(path: str | Path) -> list[Client]:
         raise ValueError(f"no clients in {path}")
     if len({c.token for c in clients}) != len(clients):
         raise ValueError("two clients share a token")
+    if len({c.agent for c in clients}) != len(clients):
+        raise ValueError("two clients share an agent id; approval and forget rights are per agent")
     return clients
 
 

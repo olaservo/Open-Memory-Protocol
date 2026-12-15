@@ -33,12 +33,28 @@ except ImportError:
 if HAS_YAML:
 
     class _StringTimestampLoader(yaml.SafeLoader):  # type: ignore[name-defined,misc]
-        """SafeLoader that keeps ISO dates and timestamps as the strings written."""
+        """SafeLoader with YAML 1.2 core scalars, as Obsidian reads them.
 
+        Dates and timestamps stay the strings written. `yes`, `no`, `on` and
+        `off` stay strings, and `1:30` is not a base-60 number.
+        """
+
+    _REPLACED = {f"tag:yaml.org,2002:{t}" for t in ("timestamp", "bool", "int", "float")}
     _StringTimestampLoader.yaml_implicit_resolvers = {
-        first: [(tag, rx) for tag, rx in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+        first: [(tag, rx) for tag, rx in resolvers if tag not in _REPLACED]
         for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
     }
+    _StringTimestampLoader.add_implicit_resolver(
+        "tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+    )
+    _StringTimestampLoader.add_implicit_resolver(
+        "tag:yaml.org,2002:int", re.compile(r"^[-+]?[0-9]+$"), list("-+0123456789")
+    )
+    _StringTimestampLoader.add_implicit_resolver(
+        "tag:yaml.org,2002:float",
+        re.compile(r"^[-+]?(?:\.[0-9]+|[0-9]+\.[0-9]*)(?:[eE][-+]?[0-9]+)?$"),
+        list("-+.0123456789"),
+    )
 
 _FM_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
