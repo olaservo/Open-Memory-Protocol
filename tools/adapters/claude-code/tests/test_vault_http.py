@@ -70,3 +70,17 @@ def test_only_claude_may_forget(setup):
     assert denied["reason"] == "forbidden"
     done = call_tool(client, c, "omp_forget", {"identifier": saved["identifier"]}, token=CLAUDE.token)
     assert done["outcome"] == "forgotten"
+
+
+def test_info_names_the_caller_and_a_hint_with_that_id_is_kept(setup):
+    client, store = setup
+    c = initialize(client, token=CLAUDE.token)
+    info = call_tool(client, c, "omp_info", {}, token=CLAUDE.token)
+    assert info["caller"]["agent"] == "agent:claude-code" and info["caller"]["human"] == "user:ola"
+    saved = call_tool(client, c, "omp_remember", {
+        "body": "Hints name the human by id.",
+        "provenance_hint": [{"id": info["caller"]["human"], "contribution": "instructed"}],
+    }, token=CLAUDE.token)
+    assert "ignored" not in saved
+    m = call_tool(client, c, "omp_lookup", {"identifier": saved["identifier"]}, token=CLAUDE.token)
+    assert [p["contribution"] for p in m["results"][0]["memory"]["provenance"]] == ["instructed", "authored"]

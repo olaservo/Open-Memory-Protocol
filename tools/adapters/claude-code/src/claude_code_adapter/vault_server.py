@@ -52,9 +52,10 @@ def create_vault_mcp(
 
     @mcp.tool()
     def omp_info(ctx: Context | None = None) -> dict[str, Any]:
-        """Store status: counts, missing notes and notes that could not be read."""
-        principal(ctx, "omp_info")
-        return store.info()
+        """Store status: counts, missing notes and notes that could not be read, and `caller`:
+        the agent this connection saves as and the human it acts for."""
+        who = principal(ctx, "omp_info")
+        return {**store.info(), "caller": who}
 
     @mcp.tool()
     def omp_recall(
@@ -108,8 +109,10 @@ def create_vault_mcp(
 
         source is the address the memory is based on, such as a book:// URI, and source_title its
         human-readable name. Some callers' saves wait for approval and come back with status proposed.
-        The caller is recorded as the author. A provenance_hint entry is kept only when it names the
-        human the caller acts for, with contribution instructed, approved or edited.
+        The caller is recorded as the author. Each provenance_hint entry is
+        {"id": "<human id>", "contribution": "instructed" | "approved" | "edited"}, for example
+        {"id": "user:ola", "contribution": "instructed"} when that person asked for the save. An entry is kept
+        only when its id is the human the caller acts for (omp_info gives it as caller.human).
         """
         return store.remember(
             body,
