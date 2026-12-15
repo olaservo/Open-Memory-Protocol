@@ -590,7 +590,7 @@ class VaultStore:
                 changed = True
             self._missing = missing
             self._problems = problems
-            if changed:
+            if changed or not (self.vault / "MEMORY.md").exists():
                 self._write_index()
             return changed
 

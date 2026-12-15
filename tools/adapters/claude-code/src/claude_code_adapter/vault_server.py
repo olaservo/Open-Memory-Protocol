@@ -175,9 +175,12 @@ def run_vault(
     allowed_hosts: list[str] | None = None,
     clients_file: str | None = None,
 ) -> None:
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+    if os.environ.get("OMP_LOG_FILE"):
+        handlers.append(logging.FileHandler(os.environ["OMP_LOG_FILE"], encoding="utf-8"))
     logging.basicConfig(
         level=os.environ.get("OMP_LOG_LEVEL", "INFO").upper(),
-        stream=sys.stderr,
+        handlers=handlers,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     vault_path = Path(vault).expanduser().resolve()
